@@ -3,7 +3,7 @@
 	import { page } from '$app/state';
 	import font from '#lib/fonts/google-sans-latin.woff2?url';
 	import { cameFrom, trackHistory } from '#lib/history.ts';
-	import { springCSS } from '#lib/springs.ts';
+	import { reducedMotion, springCSS } from '#lib/springs.ts';
 	import '../app.css';
 
 	let { children } = $props();
@@ -18,7 +18,7 @@
 	// Plain Web Animations (quadratic in, then out), so pages without the viewer don't need anime.js.
 	onNavigate(async (navigation) => {
 		if (navigation.from?.params?.trip === navigation.to?.params?.trip) return;
-		if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+		if (reducedMotion()) return;
 
 		// Holds at transparent until the new page fades in over it.
 		const out = main.animate({ opacity: [1, 0] }, { duration: 120, easing: 'cubic-bezier(0.11, 0, 0.5, 0)', fill: 'forwards' });

@@ -23,10 +23,23 @@
 	onMount(() => {
 		const fetchViewer = () => preloadCode('/[trip]/[photo]');
 		// Safari has no requestIdleCallback.
-		const idle = () => ('requestIdleCallback' in window ? requestIdleCallback(fetchViewer) : setTimeout(fetchViewer, 200));
+		let cancel: (() => void) | undefined;
+		const idle = () => {
+			if ('requestIdleCallback' in window) {
+				const id = requestIdleCallback(fetchViewer);
+				cancel = () => cancelIdleCallback(id);
+			} else {
+				const id = setTimeout(fetchViewer, 200);
+				cancel = () => clearTimeout(id);
+			}
+		};
 		if (document.readyState === 'complete') idle();
 		else addEventListener('load', idle, { once: true });
-		return () => removeEventListener('load', idle);
+		return () => {
+			removeEventListener('load', idle);
+			cancel?.();
+			clearTimeout(intent);
+		};
 	});
 
 	/* Hovering a thumbnail gets its full-size image ready for opening. With a mouse, only once the
@@ -49,7 +62,7 @@
 
 <header>
 	<h1>{trip.name}</h1>
-	<p>{trip.year} · {trip.photos.length} photos</p>
+	<p>{trip.year} · {trip.photos.length} {trip.photos.length === 1 ? 'photo' : 'photos'}</p>
 </header>
 
 <!-- The grid stays mounted while a photo is open, so closing it keeps the scroll position. The

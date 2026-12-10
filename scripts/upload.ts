@@ -25,6 +25,16 @@ const IMAGE = /\.(jpe?g|png|webp|avif|heic|heif|tiff?)$/i;
 /** Names of the JPEG segments that carry gain map metadata. */
 const ISO = Buffer.from('urn:iso:std:iso:ts:21496:-1\0');
 const XMP = Buffer.from('http://ns.adobe.com/xap/1.0/\0');
+const HDR_XMP = segment(
+	0xe1,
+	Buffer.concat([
+		XMP,
+		Buffer.from(
+			'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' +
+				'<rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:Version="1.0"/></rdf:RDF></x:xmpmeta>'
+		)
+	])
+);
 
 interface Manifest {
 	trips: Trip[];
@@ -67,9 +77,10 @@ async function upload(folder: string | undefined) {
 	const photos: Photo[] = [];
 
 	for (const entry of trip.photos) {
-		const id = toId(basename(entry.file, extname(entry.file)));
+		const id = photoId(entry.file);
+		const filePath = join(dir, entry.file);
 		// .rotate() applies the EXIF orientation; sharp drops all other metadata on output.
-		const source = sharp(join(dir, entry.file)).rotate();
+		const source = sharp(filePath).rotate();
 		const meta = await source.clone().metadata();
 		// EXIF orientations 5–8 are rotated 90°, so the stored width and height swap.
 		const [width, height] = (meta.orientation ?? 1) >= 5 ? [meta.height, meta.width] : [meta.width, meta.height];
@@ -77,12 +88,13 @@ async function upload(folder: string | undefined) {
 
 		// Same widths the site's srcset uses.
 		const sizes = widths({ width });
-		const hdr = !!meta.gainMap;
+		const gain = meta.gainMap ? await prepareGainMap(meta, filePath) : undefined;
+		const hdr = !!gain;
 		for (const w of sizes) {
 			const name = file({ id, hdr }, w);
 			const path = join(out, name);
 			const resized = source.clone().resize({ width: w, withoutEnlargement: true });
-			if (hdr) await writeFile(path, await gainMapJpeg(resized, meta, join(dir, entry.file), w / width));
+			if (gain) await writeFile(path, await gainMapJpeg(resized, gain, w / width));
 			else await resized.avif({ quality: 60, effort: 5 }).toFile(path);
 			files.push({ key: `${PREFIX}/${slug}/${name}`, path, type: hdr ? 'image/jpeg' : 'image/avif' });
 		}
@@ -106,7 +118,7 @@ async function upload(folder: string | undefined) {
 		console.log(`  ✓ ${entry.file} → ${id} (${width}×${height}, ${sizes.length} sizes, placeholder ${tiny.length} B${hdr ? ', HDR' : ''})`);
 	}
 
-	const cover = toId(basename(trip.cover ?? trip.photos[0].file, extname(trip.cover ?? trip.photos[0].file)));
+	const cover = photoId(trip.cover ?? trip.photos[0].file);
 	const entry: Trip = { slug, name: trip.name, year: trip.year, cover, photos };
 
 	const manifest = await readManifest();
@@ -172,7 +184,8 @@ async function readTripFile(dir: string): Promise<TripFile> {
 		if (!p.title) problems.push(`${p.file} has no "title"`);
 	}
 	if (trip.cover && !trip.photos?.some((p) => p.file === trip.cover)) problems.push(`cover ${trip.cover} isn't in "photos"`);
-	const ids = (trip.photos ?? []).map((p) => toId(basename(p.file, extname(p.file))));
+	const ids = (trip.photos ?? []).filter((p) => p.file).map((p) => photoId(p.file));
+	if (ids.some((id) => !id)) problems.push('a photo file name has no URL-safe characters');
 	if (new Set(ids).size !== ids.length) problems.push('two photos have the same file name');
 	if (problems.length) throw new Error(`trip.json has problems:\n  - ${problems.join('\n  - ')}`);
 
@@ -195,39 +208,51 @@ function keys(trip: Trip) {
 	return trip.photos.flatMap((p) => widths(p).map((w) => `${PREFIX}/${trip.slug}/${file(p, w)}`));
 }
 
+interface GainMapSource {
+	map: Sharp;
+	width: number;
+	mapSegments: Buffer[];
+	iso?: Buffer;
+}
+
+async function prepareGainMap(meta: Metadata, original: string): Promise<GainMapSource> {
+	const raw = meta.gainMap!.image;
+	const orientation = meta.orientation ?? 1;
+	let map = sharp(raw);
+	if (orientation > 1) map = sharp(await map.withMetadata({ orientation }).jpeg({ quality: 100 }).toBuffer()).rotate();
+	const mapMeta = await sharp(raw).metadata();
+	const width = orientation >= 5 ? mapMeta.height : mapMeta.width;
+	// The gain map's own metadata (how strong each boost is) doesn't depend on its size, so it's copied as is.
+	const mapSegments = appSegments(raw).filter(
+		(s) => startsWith(s, ISO) || (startsWith(s, XMP) && s.includes('hdrgm'))
+	);
+	// The primary image's ISO segment only holds the version, so copy it from the original.
+	const iso = appSegments(await readFile(original)).find((s) => startsWith(s, ISO));
+	return { map, width, mapSegments, iso };
+}
+
 /**
  * An HDR photo as a gain-map JPEG: the SDR image, then a second JPEG of per-pixel brightness
  * boosts that HDR screens apply and others ignore. Sharp reads the gain map but drops it on
  * output, so both are resized separately and reassembled the way Lightroom writes them:
  * ISO 21496-1 and Adobe XMP gain map metadata, with an MPF index pointing at the gain map.
  */
-async function gainMapJpeg(resized: Sharp, meta: Metadata, original: string, scale: number) {
+async function gainMapJpeg(resized: Sharp, gain: GainMapSource, scale: number) {
 	// Keep the source's profile (usually Display P3): the gain map was made against it.
 	const base = await resized.keepIccProfile().jpeg({ quality: 82, mozjpeg: true }).toBuffer();
 
-	let map = sharp(meta.gainMap!.image);
-	const orientation = meta.orientation ?? 1;
-	if (orientation > 1) map = sharp(await map.withMetadata({ orientation }).jpeg({ quality: 100 }).toBuffer()).rotate();
-	const mapMeta = await sharp(meta.gainMap!.image).metadata();
-	const mapJpeg = await map.resize({ width: Math.round(mapMeta.width * scale) }).jpeg({ quality: 85 }).toBuffer();
+	const mapJpeg = await gain.map
+		.clone()
+		.resize({ width: Math.max(1, Math.round(gain.width * scale)) })
+		.jpeg({ quality: 85 })
+		.toBuffer();
+	const gainMap = Buffer.concat([base.subarray(0, 2), ...gain.mapSegments, mapJpeg.subarray(2)]);
 
-	// The gain map's own metadata (how strong each boost is) doesn't depend on its size, so it's copied as is.
-	const mapSegments = appSegments(meta.gainMap!.image).filter(
-		(s) => startsWith(s, ISO) || (startsWith(s, XMP) && s.includes('hdrgm'))
-	);
-	const gainMap = Buffer.concat([base.subarray(0, 2), ...mapSegments, mapJpeg.subarray(2)]);
-
-	const xmp = segment(0xe1, Buffer.concat([XMP, Buffer.from(
-		'<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' +
-		'<rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:Version="1.0"/></rdf:RDF></x:xmpmeta>'
-	)]));
-	// The primary image's ISO segment only holds the version, so copy it from the original.
-	const iso = appSegments(await readFile(original)).find((s) => startsWith(s, ISO));
-	const length = base.length + xmp.length + mpfSegment(0, 0, 0).length + (iso?.length ?? 0);
+	const length = base.length + HDR_XMP.length + mpfSegment(0, 0, 0).length + (gain.iso?.length ?? 0);
 	// MPF offsets count from its TIFF header, which sits after SOI, the XMP and MPF's own marker and name.
-	const mpf = mpfSegment(length, gainMap.length, length - (2 + xmp.length + 8));
+	const mpf = mpfSegment(length, gainMap.length, length - (2 + HDR_XMP.length + 8));
 
-	return Buffer.concat([base.subarray(0, 2), xmp, mpf, ...(iso ? [iso] : []), base.subarray(2), gainMap]);
+	return Buffer.concat([base.subarray(0, 2), HDR_XMP, mpf, ...(gain.iso ? [gain.iso] : []), base.subarray(2), gainMap]);
 }
 
 /** The APPn segments of a JPEG, marker included. */
@@ -287,11 +312,15 @@ async function del(key: string) {
 	await run('cf', ['r2', 'objects', 'delete', key, '--bucket-name', BUCKET, '--force', '--quiet']);
 }
 
+function photoId(filename: string) {
+	return toId(basename(filename, extname(filename)));
+}
+
 /** URL-safe id from a file or folder name: "Temple Steps.jpg" → "temple-steps". */
 function toId(name: string) {
 	return name
 		.normalize('NFKD')
-		.replace(/[̀-ͯ]/g, '')
+		.replace(/[\u0300-\u036f]/g, '')
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, '-')
 		.replace(/^-|-$/g, '');

@@ -45,3 +45,6 @@ export const springs = Object.fromEntries(
 export const springCSS = `:root{${Object.entries(springs)
 	.map(([name, s]) => `--spring-${name}:${s.easing};--spring-${name}-duration:${s.duration}ms;`)
 	.join('')}}`;
+
+export const reducedMotion = () =>
+	typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;

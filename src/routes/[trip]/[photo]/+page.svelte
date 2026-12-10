@@ -3,12 +3,14 @@
 	import { fade } from 'svelte/transition';
 	import { waapi, type WAAPIAnimation } from 'animejs';
 	import { goto, onNavigate } from '$app/navigation';
-	import { SpringValue, VelocityTracker, rubberBand } from '#lib/gestures.ts';
+	import { SpringValue, VelocityTracker, clamp, rubberBand, type Point } from '#lib/gestures.ts';
 	import Photo from '#lib/Photo.svelte';
-	import { center, hero, landing, onto, opened, placement, thumb, transform, type Placement } from '#lib/hero.svelte.ts';
+	import { hero, landing, onto, placement, takeOpened, thumb, transform, type Placement } from '#lib/hero.svelte.ts';
 	import { up } from '#lib/history.ts';
 	import { preload, ratio, sizes, srcset } from '#lib/images.ts';
 	import { launch } from '#lib/launch.ts';
+	import { reducedMotion, springs } from '#lib/springs.ts';
+	import { REST, around, mid, within } from '#lib/zoom.ts';
 
 	let { data } = $props();
 	let { trip, photo, index, prev, next } = $derived(data);
@@ -29,9 +31,6 @@
 	const MAX_ZOOM = 4;
 	const TAP_ZOOM = 2.5;
 
-	const reduced = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-	const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
-
 	let viewer: HTMLElement;
 	let stage: HTMLElement;
 	let track: HTMLElement;
@@ -48,6 +47,11 @@
 	$effect(() => {
 		root!.classList.add('locked');
 		return () => {
+			clearTimeout(unclipTimer);
+			clearTimeout(wheel?.timer);
+			clearTimeout(toss?.timer);
+			opening?.fly.cancel();
+			settling?.cancel();
 			root!.classList.remove('locked');
 			root!.style.removeProperty('--tint');
 			root!.style.removeProperty('--veil');
@@ -95,7 +99,7 @@
 		if (zoomed) unzoom();
 		target = page;
 		reveal(trip.photos[page].id);
-		if (reduced()) pager.set(page);
+		if (reducedMotion()) pager.set(page);
 		else {
 			if (velocity !== undefined) pager.velocity = velocity;
 			pager.to(page);
@@ -160,15 +164,14 @@
 	const current = () => track.querySelector<HTMLElement>('[data-current] .shot') ?? undefined;
 
 	// Opened from the grid, rather than landed on: fly in from the thumbnail.
-	const from = untrack(() => (opened.id === data.photo.id ? { ...opened } : undefined));
-	opened.id = opened.preview = undefined;
+	const from = untrack(() => takeOpened(data.photo.id));
 
 	/** Bumped by every flight, so one that was cut off doesn't clean up after the next. */
 	let flight = 0;
 	/** The opening flight while it's in the air, and its flight number. */
 	let opening: { fly: WAAPIAnimation; flight: number } | undefined;
 	/** Release velocity (px/s) of the drag or swipe that closed the viewer, if any. */
-	let flick = { x: 0, y: 0 };
+	let flick: Point = { x: 0, y: 0 };
 	/** Set as soon as a drag or swipe lets go to close, before the navigation gets going. */
 	let leaving = false;
 	let closing: Promise<void> | undefined;
@@ -196,7 +199,7 @@
 		untrack(() => {
 			// Landed straight on the photo: line the grid up under it for when it closes.
 			if (!from) reveal(photo.id);
-			const box = from && !reduced() ? thumb(from.id!)?.getBoundingClientRect() : undefined;
+			const box = from && !reducedMotion() ? thumb(from.id)?.getBoundingClientRect() : undefined;
 			const shot = current();
 			if (!box || !shot) return;
 			const id = takeOff(photo.id);
@@ -214,7 +217,7 @@
 	// Closing (the back button, Escape, a drag down, or history) holds the navigation until the
 	// photo has landed on its thumbnail.
 	onNavigate(({ to }) => {
-		if (to?.params?.photo || to?.params?.trip !== trip.slug || reduced()) return;
+		if (to?.params?.photo || to?.params?.trip !== trip.slug || reducedMotion()) return;
 		return (closing ??= flyOut());
 	});
 
@@ -252,9 +255,9 @@
 
 	/**
 	 * Scrolls the grid under the viewer so photo `id`'s thumbnail is in the middle of the screen
-	 * (as near as the page allows), ready for the photo to land on. Done while paging (and again on the way out), while the backdrop still hides the
-	 * grid, so it's already in place when the backdrop fades. The viewer moves with the scroll, so
-	 * nothing on screen shifts.
+	 * (as near as the page allows), ready for the photo to land on. Done while paging (and again on
+	 * the way out), while the backdrop still hides the grid, so it's already in place when the
+	 * backdrop fades. The viewer moves with the scroll, so nothing on screen shifts.
 	 *
 	 * The scroll is kept within the page itself, not the browser's own limit: the viewer (its
 	 * backdrop reaches half a screen below it, and so can a photo dragged down) lets the page
@@ -320,60 +323,10 @@
 	   (or double-click), or a trackpad pinch, zooms in and stays: dragging and two-finger swipes
 	   then pan the photo instead of paging or closing it, and paging zooms back out. */
 
-	type Point = { x: number; y: number };
-	const REST: Placement = { x: 0, y: 0, sx: 1, sy: 1 };
-
 	/** The zoomed-in photo, if any. Its slide loads the largest image there is. */
 	let zoomed = $state<string>();
 	/** A zoomed photo springing back within bounds. */
 	let settling: WAAPIAnimation | undefined;
-
-	/** The box a zoomed photo shows within: its slide, inside the padding. */
-	function frame(img: HTMLElement) {
-		const slide = img.offsetParent as HTMLElement;
-		const r = slide.getBoundingClientRect();
-		const pad = getComputedStyle(slide);
-		const [t, rt, b, l] = [pad.paddingTop, pad.paddingRight, pad.paddingBottom, pad.paddingLeft].map(parseFloat);
-		return { left: r.left + l, top: r.top + t, width: r.width - l - rt, height: r.height - t - b };
-	}
-
-	/**
-	 * How far photo `img` zoomed to `s` can move: up to its edges where it's bigger than its
-	 * frame, and not at all where it's smaller (drifting from where it rests to the middle of the
-	 * frame as it grows).
-	 */
-	function bounds(img: HTMLElement, s: number) {
-		const box = frame(img);
-		const c = center(img);
-		const axis = (middle: number, size: number, room: number): [number, number] => {
-			const over = (s * size - room) / 2;
-			if (over > 0) return [middle - over, middle + over];
-			const p = room > size ? middle * clamp(((s - 1) * size) / (room - size), 0, 1) : middle;
-			return [p, p];
-		};
-		return {
-			x: axis(box.left + box.width / 2 - c.x, img.offsetWidth, box.width),
-			y: axis(box.top + box.height / 2 - c.y, img.offsetHeight, box.height)
-		};
-	}
-
-	/** `z` moved within bounds, or rubber-banding past them when given room to `give` (px). */
-	function within(img: HTMLElement, z: Placement, give = 0): Placement {
-		const b = bounds(img, z.sx);
-		const fit = (v: number, [lo, hi]: [number, number]) => {
-			if (v < lo) return lo - (give ? rubberBand(lo - v, give) : 0);
-			if (v > hi) return hi + (give ? rubberBand(v - hi, give) : 0);
-			return v;
-		};
-		return { ...z, x: fit(z.x, b.x), y: fit(z.y, b.y) };
-	}
-
-	/** `img` zoomed from `z` to `s` around the point at `m`, which ends up at `to`. */
-	function around(img: HTMLElement, z: Placement, s: number, m: Point, to = m): Placement {
-		const c = center(img);
-		const k = s / z.sx;
-		return { x: to.x - c.x - k * (m.x - c.x - z.x), y: to.y - c.y - k * (m.y - c.y - z.y), sx: s, sy: s };
-	}
 
 	/** Springs the current photo `img` to `z`, launched at `v` px/s. */
 	function settle(img: HTMLElement, z: Placement, v: Point = { x: 0, y: 0 }) {
@@ -417,8 +370,6 @@
 	/** Fingers on the stage. A second one starts a pinch. */
 	const fingers = new Map<number, Point>();
 	let pinch: { img: HTMLElement; ids: number[]; d0: number; m0: Point; base: Placement; at: Placement; tracker: VelocityTracker } | null = null;
-
-	const mid = (a: Point, b: Point) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
 	function startPinch() {
 		// Whatever the first finger was doing gives way to the pinch; paging settles on its page.
@@ -499,7 +450,11 @@
 			dx = dy = 0;
 			if (drag.axis === 'y') drag.pull = startPull();
 			else if (drag.axis === 'pan') {
-				const img = current()!;
+				const img = current();
+				if (!img) {
+					drag = null;
+					return;
+				}
 				const base = hold(img);
 				drag.pan = { img, base, at: base };
 			} else clip();
@@ -542,13 +497,13 @@
 	}
 
 	/** Closes the viewer from wherever the photo was pulled to, carrying on at the release velocity `v`. */
-	function dismiss(v: { x: number; y: number }) {
+	function dismiss(v: Point) {
 		flick = v;
 		leaving = true;
 		up(close);
 	}
 
-	let unclipTimer: ReturnType<typeof setTimeout>;
+	let unclipTimer: ReturnType<typeof setTimeout> | undefined;
 
 	function unDismiss(img?: HTMLElement) {
 		const spring = 'var(--spring-hero-duration) var(--spring-hero)';
@@ -561,14 +516,14 @@
 			land();
 			// Hand transitions back to the stylesheet (the backdrop eases its colour between photos).
 			for (const el of [img, backdrop, aside, root]) if (el) el.style.transition = '';
-		}, parseFloat(getComputedStyle(stage).getPropertyValue('--spring-hero-duration')));
+		}, springs.hero.duration);
 	}
 
 	/* Two-finger trackpad swipes. A swipe pages as soon as it has gone far enough, then the rest
 	   of it (including its momentum) is ignored so one swipe is one page. A fresh swipe during
 	   that momentum is let through, so quick repeated swipes keep paging. */
 
-	let wheel: { start: number; heading: number; delta: number; w: number; timer: ReturnType<typeof setTimeout>; tracker: VelocityTracker } | null = null;
+	let wheel: { start: number; heading: number; delta: number; w: number; timer?: ReturnType<typeof setTimeout>; tracker: VelocityTracker } | null = null;
 	/** Momentum being ignored: until when, its biggest delta, and its smallest since it started fading. */
 	let momentum = { until: 0, peak: 0, low: Infinity };
 
@@ -606,7 +561,7 @@
 		if (!wheel) {
 			clip();
 			const heading = grab();
-			wheel = { start: pager.value, heading, delta: 0, w: pitch(), timer: setTimeout(() => {}), tracker: new VelocityTracker() };
+			wheel = { start: pager.value, heading, delta: 0, w: pitch(), tracker: new VelocityTracker() };
 		}
 		const w = wheel;
 		clearTimeout(w.timer);
@@ -631,7 +586,8 @@
 		if (!img) return;
 		const z = hold(img);
 		const s = clamp(z.sx * Math.exp(-dy / 100), 1, MAX_ZOOM);
-		img.style.transform = transform(within(img, around(img, z, s, { x: e.clientX, y: e.clientY })));
+		if (s <= 1) img.style.removeProperty('transform');
+		else img.style.transform = transform(within(img, around(img, z, s, { x: e.clientX, y: e.clientY })));
 		zoomed = s > 1 ? trip.photos[target].id : undefined;
 	}
 
@@ -646,10 +602,10 @@
 	   stops, it closes if it went far enough, or springs back. A hard flick closes as soon as it
 	   has gone a good way, rather than letting the momentum carry it off. */
 
-	let toss: { pull: Pull; x: number; y: number; v: { x: number; y: number }; timer: ReturnType<typeof setTimeout>; tracker: VelocityTracker } | null = null;
+	let toss: { pull: Pull; x: number; y: number; v: Point; timer?: ReturnType<typeof setTimeout>; tracker: VelocityTracker } | null = null;
 
 	function tossWheel(e: WheelEvent, dx: number, dy: number) {
-		toss ??= { pull: startPull(), x: 0, y: 0, v: { x: 0, y: 0 }, timer: setTimeout(() => {}), tracker: new VelocityTracker() };
+		toss ??= { pull: startPull(), x: 0, y: 0, v: { x: 0, y: 0 }, tracker: new VelocityTracker() };
 		const t = toss;
 		clearTimeout(t.timer);
 		// Scrolling moves the page against the deltas, so this goes the way the fingers do.
@@ -737,7 +693,7 @@
 	<aside bind:this={aside}>
 		<div class="captions">
 			{#key photo.id}
-				<div class="caption" style:--dx="{dir * 12}px" style:--dy="{dir ? 0 : 8}px" out:fade={{ duration: reduced() ? 0 : 120 }}>
+				<div class="caption" style:--dx="{dir * 12}px" style:--dy="{dir ? 0 : 8}px" out:fade={{ duration: reducedMotion() ? 0 : 120 }}>
 					<h2>{photo.title}</h2>
 					{#if photo.description}<p>{photo.description}</p>{/if}
 				</div>
@@ -813,8 +769,6 @@
 		z-index: 1;
 		overflow-x: clip;
 		touch-action: none;
-		user-select: none;
-		-webkit-user-select: none;
 	}
 
 	/* Zoomed in, the photo stays inside its slide's padding, clear of the caption and the edges

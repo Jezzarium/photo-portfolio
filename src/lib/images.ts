@@ -1,4 +1,4 @@
-import type { Photo, Trip } from './content/index.ts';
+import type { Photo, Trip } from './content/types.ts';
 
 /** Generated widths for every photo. The upload script (scripts/upload.ts) produces this same set. */
 export const WIDTHS = [480, 960, 1600, 2400];
@@ -86,7 +86,9 @@ export function preload(srcset: string, sizes: string): Promise<void> {
 		img.fetchPriority = 'low';
 		img.sizes = sizes;
 		img.srcset = srcset;
-		promise = img.decode().catch(() => {});
+		promise = img.decode().catch(() => {
+			cache.delete(key);
+		});
 		cache.set(key, promise);
 	}
 	return promise;

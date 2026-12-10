@@ -9,6 +9,13 @@ export const hero = $state<{ hidden?: string }>({});
 /** Handed from the grid to the viewer when it opens a photo: which one, and its thumbnail if that has loaded. */
 export const opened: { id?: string; preview?: string } = {};
 
+/** Consumes the opening handoff if it matches `id`, returning it once. */
+export function takeOpened(id: string): { id: string; preview?: string } | undefined {
+	const match = opened.id === id ? { id, preview: opened.preview } : undefined;
+	opened.id = opened.preview = undefined;
+	return match;
+}
+
 /** The grid thumbnail for a photo, if the grid is mounted. */
 export const thumb = (id: string) =>
 	document.querySelector<HTMLElement>(`[data-thumb="${CSS.escape(id)}"] .thumb`) ?? undefined;

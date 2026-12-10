@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { HTMLImgAttributes } from 'svelte/elements';
 	import { blurred, fallback, srcset } from './images.ts';
-	import type { Photo, Trip } from './content/index.ts';
+	import type { Photo, Trip } from './content/types.ts';
 
 	/**
 	 * A photo that shows its blurred placeholder (with a soft light sweep) until the

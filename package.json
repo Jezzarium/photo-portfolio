@@ -16,16 +16,13 @@
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json"
   },
   "dependencies": {
-    "@sparkjsdev/spark": "^0.1.10",
-    "animejs": "^4.5.0",
-    "three": "^0.182.0"
+    "animejs": "^4.5.0"
   },
   "devDependencies": {
     "@sveltejs/adapter-cloudflare": "^8.0.1",
     "@sveltejs/kit": "^3.1.0",
     "@sveltejs/vite-plugin-svelte": "^7.3.1",
     "@types/node": "^26.6.5",
-    "@types/three": "^0.186.0",
     "sharp": "^0.35.5",
     "svelte": "^5.57.3",
     "svelte-check": "^4.7.7",

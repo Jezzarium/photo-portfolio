@@ -11,13 +11,13 @@ let at = -1;
 /** Keeps `entries` in step with the browser. Call once, from the root layout. */
 export function trackHistory() {
 	afterNavigate((nav) => {
-		const { from, to, type } = nav;
+		const { from, to } = nav;
 		if (!to) return;
 		const path = to.url.pathname;
 		if (nav.type === 'popstate') at += nav.delta;
 		// Paging between photos replaces the entry rather than adding one.
 		else if (from?.params?.photo && to.params?.photo && from.params.trip === to.params.trip) entries[at] = path;
-		else if (type !== 'enter' && path !== entries[at]) {
+		else if (nav.type !== 'enter' && path !== entries[at]) {
 			entries = entries.slice(0, ++at);
 			entries[at] = path;
 		}

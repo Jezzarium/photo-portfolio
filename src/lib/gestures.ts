@@ -1,3 +1,7 @@
+export type Point = { x: number; y: number };
+
+export const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
+
 /**
  * iOS-style rubber band: the further past the edge, the more it resists.
  * `dimension` is the size of the scrolling area; the result never reaches it.

@@ -2,7 +2,7 @@
 <html lang="en">
 	<head>
 		<meta charset="utf-8" />
-		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 		<meta name="color-scheme" content="light dark" />
 		<meta name="theme-color" media="(prefers-color-scheme: light)" content="#edece9" />
@@ -14,6 +14,7 @@
 		     once when the page's script starts up. See Photo.svelte. -->
 		<script>
 			document.documentElement.classList.add('js');
+			if (location.pathname === '/') document.documentElement.classList.add('home');
 			document.addEventListener('load', (e) => e.target.tagName === 'IMG' && e.target.setAttribute('data-loaded', ''), true);
 		</script>
 		%sveltekit.head%

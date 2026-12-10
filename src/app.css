@@ -55,35 +55,56 @@
 }
 
 html {
-	background: var(--bg);
+	background-color: var(--bg);
 	color: var(--fg);
 	font: 15px/1.5 var(--font);
 	-webkit-font-smoothing: antialiased;
 	scrollbar-gutter: stable;
 }
 
+/* Home portfolio switcher fills one clean viewport with no scrollbar flicker or gutter offset. */
+html.home {
+	overflow: hidden;
+	scrollbar-gutter: auto;
+}
+
+html.home body {
+	height: 100vh;
+	height: 100dvh;
+	overflow: hidden;
+}
+
 /* While the viewer is open. The scrollbar gutter stays reserved so the page doesn't shift, and
    it's painted with the root background, so that takes the viewer's backdrop colour (set by the
    viewer, along with --veil while swiping down to close). */
-html.locked {
+html.locked,
+html.locked body {
 	overflow: hidden;
-	background: color-mix(in oklab, var(--tint, var(--bg)) calc(14% * var(--veil, 1)), var(--bg));
+	background-color: color-mix(in oklab, var(--tint, var(--bg)) calc(14% * var(--veil, 1)), var(--bg));
 	transition: background-color 300ms ease;
 }
 
 /* A gallery, not a document: no text selection, image dragging or long-press menus.
-   At least a screen tall, so the footer sits at the bottom even when there isn't much above it
-   (main grows to fill the rest). svh rather than dvh, so it doesn't reflow as mobile toolbars
-   show and hide. */
+   Explicit background-color on body so iOS Safari's floating Liquid Glass top/bottom chrome
+   samples the exact page background instead of falling back to white/black. */
 body {
 	display: flex;
 	flex-direction: column;
 	min-height: 100vh;
-	min-height: 100svh;
+	min-height: 100dvh;
 	margin: 0;
+	background-color: #edece9;
+	background-color: var(--bg);
 	-webkit-user-select: none;
 	user-select: none;
 	-webkit-touch-callout: none;
+}
+
+@media (prefers-color-scheme: dark) {
+	body {
+		background-color: #0e0e0e;
+		background-color: var(--bg);
+	}
 }
 
 img,

@@ -21,9 +21,10 @@ export function src(trip: Trip, photo: Photo, width: number) {
 
 /** The plain `src` fallback: 960 wide, or the largest there is below that. */
 export const fallback = (trip: Trip, photo: Photo) =>
-	src(trip, photo, widths(photo).filter((w) => w <= 960).at(-1)!);
+	photo.src ?? src(trip, photo, widths(photo).filter((w) => w <= 960).at(-1)!);
 
 export function srcset(trip: Trip, photo: Photo) {
+	if (photo.src) return `${photo.src} ${photo.width}w`;
 	return widths(photo)
 		.map((w) => `${src(trip, photo, w)} ${w}w`)
 		.join(', ');

@@ -9,9 +9,38 @@
 	let { children } = $props();
 
 	let main: HTMLElement;
+	let isHome = $derived(!page.params.trip);
 	let up = $derived(page.params.photo ? `/${page.params.trip}` : '/');
 
 	trackHistory();
+
+	$effect(() => {
+		document.documentElement.classList.toggle('home', isHome);
+		return () => document.documentElement.classList.remove('home');
+	});
+
+	// iOS Safari caches the floating address bar & top bar tint across live light/dark
+	// switches unless we nudge both the active theme-color meta tag and body's background.
+	$effect(() => {
+		const mq = window.matchMedia('(prefers-color-scheme: dark)');
+		const syncSafariChrome = () => {
+			const color = mq.matches ? '#0e0e0e' : '#edece9';
+			const selector = mq.matches
+				? 'meta[name="theme-color"][media*="dark"]'
+				: 'meta[name="theme-color"][media*="light"]';
+			const meta = document.querySelector<HTMLMetaElement>(selector);
+			if (meta) {
+				meta.setAttribute('content', '');
+				requestAnimationFrame(() => meta.setAttribute('content', color));
+			}
+			document.body.style.backgroundColor = color;
+			requestAnimationFrame(() => {
+				document.body.style.backgroundColor = '';
+			});
+		};
+		mq.addEventListener('change', syncSafariChrome);
+		return () => mq.removeEventListener('change', syncSafariChrome);
+	});
 
 	// Moving between trips (or to and from the catalogue) fades the page out and the new one in.
 	// Within a trip, photos fly between the grid and the viewer instead (see the photo route).
@@ -59,11 +88,11 @@
 	</a>
 {/if}
 
-<main bind:this={main}>
+<main bind:this={main} class:home={isHome}>
 	{@render children()}
 </main>
 
-<footer>
+<footer class:compact={isHome}>
 	<p>Photographs © {new Date().getFullYear()} <a href="https://jabourjailibilodeau.ca">Justin Abourjaili-Bilodeau</a>. All rights reserved.</p>
 </footer>
 
@@ -71,6 +100,17 @@
 	main {
 		flex: 1;
 		padding: 24px var(--gutter) 0;
+	}
+
+	main.home {
+		display: flex;
+		flex-direction: column;
+		min-height: 0;
+		padding-top: calc(clamp(16px, 2.4vh, 28px) + env(safe-area-inset-top));
+		padding-right: calc(var(--gutter) + env(safe-area-inset-right));
+		padding-bottom: 0;
+		padding-left: calc(var(--gutter) + env(safe-area-inset-left));
+		overflow: hidden;
 	}
 
 	.back {
@@ -92,6 +132,13 @@
 		padding: 96px var(--gutter) 32px;
 		font-size: 13px;
 		color: var(--muted);
+	}
+
+	footer.compact {
+		padding: 8px var(--gutter) calc(14px + env(safe-area-inset-bottom));
+		font-size: 12px;
+		text-align: center;
+		opacity: 0.72;
 	}
 
 	footer a {

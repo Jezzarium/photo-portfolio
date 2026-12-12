@@ -200,12 +200,6 @@
 									/>
 								{/if}
 							</div>
-							{#if isActive}
-								<span class="open-pill" aria-hidden="true">
-									Explore
-									<svg viewBox="0 0 16 16"><path d="M3.5 8h9m-3.5-3.5L12.5 8 9 11.5" /></svg>
-								</span>
-							{/if}
 						</div>
 					</a>
 				</article>
@@ -428,46 +422,6 @@
 		height: 100%;
 	}
 
-	.open-pill {
-		position: absolute;
-		top: 16px;
-		right: 16px;
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		padding: 7px 12px 7px 14px;
-		border-radius: 999px;
-		font-size: 13px;
-		color: #fff;
-		background: rgb(16 16 16 / 0.48);
-		backdrop-filter: blur(14px) saturate(1.4);
-		-webkit-backdrop-filter: blur(14px) saturate(1.4);
-		box-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.22);
-		opacity: 0;
-		transform: translateY(4px);
-		transition:
-			opacity 240ms ease,
-			transform 260ms ease;
-		pointer-events: none;
-	}
-
-	.open-pill svg {
-		width: 14px;
-		height: 14px;
-		fill: none;
-		stroke: currentColor;
-		stroke-width: 1.75;
-		stroke-linecap: round;
-		stroke-linejoin: round;
-	}
-
-	@media (hover: hover) {
-		.card.active .card-link:hover .open-pill {
-			opacity: 1;
-			transform: translateY(0);
-		}
-	}
-
 	.switcher-footer {
 		display: flex;
 		flex-direction: column;
@@ -591,11 +545,6 @@
 	}
 
 	@media (max-width: 720px) {
-		.open-pill {
-			opacity: 1;
-			transform: none;
-		}
-
 		.nav-btn {
 			width: 40px;
 			height: 40px;

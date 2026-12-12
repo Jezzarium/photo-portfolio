@@ -1,9 +1,16 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import Photo from '#lib/Photo.svelte';
 	import {
+		finishClosePortfolio,
+		getPendingCloseSlug,
+		hasPendingFlight
+	} from '#lib/animations/portfolio-transition.ts';
+	import {
 		getRememberedIndex,
 		mountSwitcher,
+		setRememberedIndex,
 		type SwitcherController
 	} from '#lib/animations/switcher.ts';
 	import { sizes } from '#lib/images.ts';
@@ -11,13 +18,39 @@
 	let { data } = $props();
 
 	let trips = $derived(data.trips);
-	let activeIndex = $state(0);
+
+	function resolveInitialIndex(list: typeof data.trips): number {
+		const returningSlug = getPendingCloseSlug();
+		if (returningSlug) {
+			const idx = list.findIndex((t) => t.slug === returningSlug);
+			if (idx >= 0) {
+				setRememberedIndex(idx);
+				return idx;
+			}
+		}
+		return getRememberedIndex(list.length);
+	}
+
+	const initialIndex = untrack(() => resolveInitialIndex(data.trips));
+	let activeIndex = $state(initialIndex);
 	let isDragging = $state(false);
 
 	let rootEl = $state<HTMLElement>();
 	let stageEl = $state<HTMLElement>();
 	let detailsEl = $state<HTMLElement>();
 	let cardEls: HTMLElement[] = [];
+
+	function cardNode(node: HTMLElement, index: number) {
+		cardEls[index] = node;
+		return {
+			update(nextIndex: number) {
+				cardEls[nextIndex] = node;
+			},
+			destroy() {
+				if (cardEls[index] === node) delete cardEls[index];
+			}
+		};
+	}
 
 	let controller: SwitcherController | undefined;
 
@@ -30,12 +63,6 @@
 
 	function coverOf(trip: (typeof trips)[number]) {
 		return trip.photos.find((p) => p.id === trip.cover) ?? trip.photos[0];
-	}
-
-	function formatCounter(index: number, total: number) {
-		const a = String(index + 1).padStart(2, '0');
-		const b = String(total).padStart(2, '0');
-		return `${a} / ${b}`;
 	}
 
 	// Pointer drag state (kept non-reactive so pointermove never triggers Svelte re-renders).
@@ -56,7 +83,7 @@
 
 	function stepPixels() {
 		const w = cardEls[0]?.offsetWidth || 380;
-		return Math.max(220, w * 0.96);
+		return Math.max(140, w * 0.96);
 	}
 
 	function onPointerDown(e: PointerEvent) {
@@ -82,8 +109,13 @@
 			dragLocked = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
 			if (dragLocked === 'x') {
 				stageEl?.setPointerCapture(e.pointerId);
+				dragStartX = e.clientX;
+				dragStartPos = controller.getPosition();
+				lastX = e.clientX;
+				lastTime = performance.now();
 				isDragging = true;
 				dragMoved = true;
+				return;
 			} else {
 				pointerId = null;
 				return;
@@ -121,7 +153,9 @@
 			e.preventDefault();
 			return;
 		}
-		if (index !== activeIndex) {
+		if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+		const targetIndex = controller?.getTargetIndex() ?? activeIndex;
+		if (index !== activeIndex || index !== targetIndex) {
 			e.preventDefault();
 			controller?.goTo(index);
 		}
@@ -159,8 +193,14 @@
 		const details = detailsEl;
 		if (!root || !stage || !details || trips.length === 0) return;
 
-		const initial = getRememberedIndex(trips.length);
+		const returning = hasPendingFlight('close');
+		const initial = resolveInitialIndex(trips);
 		activeIndex = initial;
+
+		if (returning) {
+			const frame = cardEls[initial]?.querySelector<HTMLElement>('.card-frame');
+			if (frame) frame.style.visibility = 'hidden';
+		}
 
 		let alive = true;
 		let ro: ResizeObserver | undefined;
@@ -170,6 +210,7 @@
 			cards: cardEls.slice(0, trips.length),
 			detailsEl: details,
 			initialIndex: initial,
+			skipIntro: returning,
 			onActiveChange: (i) => {
 				activeIndex = i;
 			}
@@ -181,6 +222,13 @@
 			controller = ctrl;
 			ro = new ResizeObserver(() => ctrl.measure());
 			ro.observe(stage);
+
+			if (returning) {
+				finishClosePortfolio({
+					rootEl: root,
+					activeCardEl: cardEls[initial]
+				});
+			}
 		});
 
 		function onWheel(e: WheelEvent) {
@@ -244,15 +292,7 @@
 	<div class="ambient-wash" aria-hidden="true"></div>
 
 	<header class="switcher-header">
-		<div class="intro-copy">
-			<h1>Hey there, I'm Justin</h1>
-			<p>Here's a collection of photos I've taken. Feel free to explore each portfolio!</p>
-		</div>
-		{#if trips.length > 0}
-			<div class="counter" aria-live="polite">
-				<span class="counter-num">{formatCounter(activeIndex, trips.length)}</span>
-			</div>
-		{/if}
+		<h1>Justin Abourjaili-Bilodeau</h1>
 	</header>
 
 	<div
@@ -274,13 +314,13 @@
 				<article
 					class="card"
 					class:active={isActive}
-					bind:this={cardEls[i]}
-					style:transform={i === 0
+					use:cardNode={i}
+					style:transform={i === initialIndex
 						? 'translate3d(0px, 0px, 0px) scale(1)'
-						: `translate3d(${i * 365}px, 0px, -150px) rotateY(-9deg) scale(0.78)`}
-					style:opacity={i === 0 ? 1 : i === 1 ? 0.54 : 0}
-					style:filter={i === 0 ? undefined : 'blur(5.5px)'}
-					style:z-index={100 - i * 20}
+						: `translate3d(${(i - initialIndex) * 365}px, 0px, -150px) rotateY(${i > initialIndex ? -9 : 9}deg) scale(0.78)`}
+					style:opacity={i === initialIndex ? 1 : Math.abs(i - initialIndex) === 1 ? 0.54 : 0}
+					style:filter={i === initialIndex ? undefined : 'blur(5.5px)'}
+					style:z-index={100 - Math.abs(i - initialIndex) * 20}
 				>
 					<a
 						class="card-link"
@@ -324,20 +364,42 @@
 
 	{#if activeTrip}
 		<div class="switcher-footer">
-			<div class="switcher-details" bind:this={detailsEl}>
-				<div class="details-head">
-					<h2>{activeTrip.name}</h2>
-					<span class="dot" aria-hidden="true">·</span>
-					<span class="details-meta">{activeTrip.year}</span>
-					<span class="dot" aria-hidden="true">·</span>
-					<span class="details-meta">{activeTrip.photos.length} photos</span>
-					{#if activeTrip.isPlaceholder}
-						<span class="placeholder-tag">Placeholder</span>
+			<div class="switcher-details-slot">
+				<!-- Reserve the tallest portfolio's metadata height so switching between trips
+				     with and without taglines (or wrapped lines) never resizes the stage. -->
+				{#each trips as trip (trip.slug)}
+					<div class="switcher-details sizer" aria-hidden="true">
+						<div class="details-head">
+							<span class="details-title">{trip.name}</span>
+							<span class="dot">·</span>
+							<span class="details-meta">{trip.year}</span>
+							<span class="dot">·</span>
+							<span class="details-meta">{trip.photos.length} photos</span>
+							{#if trip.isPlaceholder}
+								<span class="placeholder-tag">Placeholder</span>
+							{/if}
+						</div>
+						{#if trip.tagline}
+							<p class="tagline">{trip.tagline}</p>
+						{/if}
+					</div>
+				{/each}
+
+				<div class="switcher-details" bind:this={detailsEl}>
+					<div class="details-head">
+						<h2 class="details-title">{activeTrip.name}</h2>
+						<span class="dot" aria-hidden="true">·</span>
+						<span class="details-meta">{activeTrip.year}</span>
+						<span class="dot" aria-hidden="true">·</span>
+						<span class="details-meta">{activeTrip.photos.length} photos</span>
+						{#if activeTrip.isPlaceholder}
+							<span class="placeholder-tag">Placeholder</span>
+						{/if}
+					</div>
+					{#if activeTrip.tagline}
+						<p class="tagline">{activeTrip.tagline}</p>
 					{/if}
 				</div>
-				{#if activeTrip.tagline}
-					<p class="tagline">{activeTrip.tagline}</p>
-				{/if}
 			</div>
 
 			<nav class="switcher-rail" aria-label="Choose portfolio">
@@ -411,40 +473,17 @@
 
 	.switcher-header {
 		display: flex;
-		justify-content: space-between;
-		align-items: flex-end;
-		gap: 24px;
+		justify-content: center;
+		align-items: center;
+		text-align: center;
 		flex-shrink: 0;
 	}
 
 	h1 {
-		font-size: clamp(26px, 3.6vw, 38px);
+		font-size: clamp(22px, 3.4vw, 36px);
 		line-height: 1.08;
 		letter-spacing: -0.015em;
 		text-wrap: balance;
-	}
-
-	.intro-copy p {
-		max-width: 52ch;
-		margin-top: 8px;
-		color: var(--muted);
-		font-size: clamp(14px, 1.5vw, 16px);
-		text-wrap: pretty;
-	}
-
-	.counter {
-		display: flex;
-		flex-direction: column;
-		align-items: flex-end;
-		gap: 2px;
-		flex-shrink: 0;
-	}
-
-	.counter-num {
-		font-size: 14px;
-		font-variant-numeric: tabular-nums;
-		letter-spacing: 0.06em;
-		color: var(--muted);
 	}
 
 	/* Full-bleed horizontal focus stage extending edge-to-edge past --gutter. */
@@ -453,8 +492,6 @@
 		flex: 1;
 		min-height: 220px;
 		margin-inline: calc(var(--gutter) * -1);
-		perspective: 1400px;
-		perspective-origin: 50% 50%;
 		touch-action: pan-y;
 		cursor: grab;
 		container-type: size;
@@ -468,15 +505,19 @@
 		mask-image: linear-gradient(to right, transparent 0%, #000 5%, #000 95%, transparent 100%);
 	}
 
-	.switcher-stage.dragging {
+	.switcher-stage.dragging,
+	.switcher-stage.dragging .card-link {
 		cursor: grabbing;
 	}
 
+	/* Perspective lives on .track (without preserve-3d) so side cards translated to negative Z
+	   stay in normal 2D z-index hit-testing order instead of falling behind .track's z=0 plane. */
 	.track {
 		position: relative;
 		width: 100%;
 		height: 100%;
-		transform-style: preserve-3d;
+		perspective: 1400px;
+		perspective-origin: 50% 50%;
 	}
 
 	.card {
@@ -586,9 +627,23 @@
 		flex-shrink: 0;
 	}
 
+	.switcher-details-slot {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		align-items: center;
+		justify-items: center;
+		width: 100%;
+	}
+
 	.switcher-details {
+		grid-area: 1 / 1;
+		max-width: 100%;
 		text-align: center;
-		min-height: 46px;
+	}
+
+	.switcher-details.sizer {
+		visibility: hidden;
+		pointer-events: none;
 	}
 
 	.details-head {
@@ -599,7 +654,7 @@
 		gap: 8px;
 	}
 
-	.details-head h2 {
+	.details-title {
 		font-size: clamp(20px, 2.4vw, 26px);
 		letter-spacing: -0.01em;
 	}
@@ -686,18 +741,6 @@
 	}
 
 	@media (max-width: 720px) {
-		.switcher-header {
-			flex-direction: column;
-			align-items: flex-start;
-			gap: 6px;
-		}
-
-		.counter {
-			flex-direction: row;
-			align-items: baseline;
-			gap: 10px;
-		}
-
 		.open-pill {
 			opacity: 1;
 			transform: none;

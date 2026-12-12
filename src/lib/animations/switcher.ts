@@ -1,5 +1,5 @@
 import { animate, createTimeline, cubicBezier, utils, type JSAnimation, type Timeline } from 'animejs';
-import { ensureEditor } from '#lib/dev/editor.ts';
+import { ensureEditor, isEditorReady } from '#lib/dev/editor.ts';
 import { reducedMotion } from '#lib/springs.ts';
 
 export interface SwitcherController {
@@ -15,6 +15,8 @@ export interface SwitcherController {
 	getPosition(): number;
 	/** Currently active (nearest) integer index. */
 	getActiveIndex(): number;
+	/** Target index the strip is resting on or gliding toward. */
+	getTargetIndex(): number;
 	/** Hover lift / rest animations for the focused card's frame. */
 	hoverCard(frame: HTMLElement | null, entering: boolean): void;
 	/** Remeasure card width after layout resize. */
@@ -28,6 +30,8 @@ export interface MountSwitcherOptions {
 	cards: HTMLElement[];
 	detailsEl: HTMLElement;
 	initialIndex: number;
+	/** Skip the initial entrance timeline when arriving from a shared-element return flight. */
+	skipIntro?: boolean;
 	onActiveChange: (index: number) => void;
 	onPositionChange?: (position: number) => void;
 }
@@ -35,13 +39,17 @@ export interface MountSwitcherOptions {
 /** Remembers which portfolio was focused when navigating into a trip and back. */
 let rememberedIndex = 0;
 
+export function setRememberedIndex(index: number) {
+	rememberedIndex = Math.max(0, index);
+}
+
 export function getRememberedIndex(count: number): number {
 	if (count <= 0) return 0;
 	return Math.max(0, Math.min(count - 1, rememberedIndex));
 }
 
 export async function mountSwitcher(options: MountSwitcherOptions): Promise<SwitcherController> {
-	await ensureEditor();
+	if (!isEditorReady()) await ensureEditor();
 
 	const { root, cards, detailsEl, onActiveChange, onPositionChange } = options;
 	const count = cards.length;
@@ -294,7 +302,7 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 	measure();
 
 	// Entrance choreography timeline (scrubbable & savable in the Anime.js Editor).
-	if (!reducedMotion()) {
+	if (!reducedMotion() && !options.skipIntro) {
 		const headerEl = root.querySelector<HTMLElement>('.switcher-header');
 		const stageEl = root.querySelector<HTMLElement>('.switcher-stage');
 		const railEl = root.querySelector<HTMLElement>('.switcher-rail');
@@ -371,6 +379,7 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 		settle,
 		getPosition: () => currentPos,
 		getActiveIndex: () => activeIndex,
+		getTargetIndex: () => targetIndex,
 		hoverCard,
 		measure,
 		destroy() {

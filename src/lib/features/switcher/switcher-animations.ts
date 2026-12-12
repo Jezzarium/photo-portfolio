@@ -7,6 +7,7 @@ import {
 	applyCardPose,
 	computeCardPose,
 	rubberBandStripPosition,
+	type CardPose,
 	type StageFeel
 } from './card-layout.ts';
 
@@ -32,6 +33,10 @@ export interface SwitcherController {
 	getActiveIndex(): number;
 	/** Target index the strip is resting on or gliding toward. */
 	getTargetIndex(): number;
+	/** Latest computed visual pose for a card index (no layout reads). */
+	getCardPose(index: number): CardPose | undefined;
+	/** Subscribe to strip movement and pose updates; returns an unsubscribe function. */
+	subscribe(listener: () => void): () => void;
 	/** Hover lift / rest animations for the focused card's frame. */
 	hoverCard(frame: HTMLElement | null, entering: boolean): void;
 	/** Remeasure card width after layout resize. */
@@ -85,10 +90,19 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 	let activeIndex = targetIndex;
 	let destroyed = false;
 
+	const cardPoses: CardPose[] = [];
+	const listeners = new Set<() => void>();
+
 	let glideAnim: JSAnimation | undefined;
 	let detailsAnim: JSAnimation | undefined;
 	let hoverAnim: JSAnimation | undefined;
 	let introTimeline: Timeline | undefined;
+
+	function notifyListeners(): void {
+		for (const listener of listeners) {
+			listener();
+		}
+	}
 
 	function clampIndex(index: number): number {
 		return clamp(index, 0, Math.max(0, cardCount - 1));
@@ -117,10 +131,12 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 
 		for (let index = 0; index < cardCount; index++) {
 			const pose = computeCardPose(index - currentPosition, cardWidth, feel);
+			cardPoses[index] = pose;
 			applyCardPose(cards[index], cardMediaEls[index], pose);
 		}
 
 		onPositionChange?.(currentPosition);
+		notifyListeners();
 
 		const nearestIndex = clampIndex(Math.round(currentPosition));
 		if (nearestIndex !== activeIndex) {
@@ -251,6 +267,7 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 			duration: 680,
 			ease: cubicBezier(0.22, 1, 0.36, 1)
 		});
+		notifyListeners();
 	}
 
 	function step(delta: number): void {
@@ -376,10 +393,18 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 		getPosition: () => currentPosition,
 		getActiveIndex: () => activeIndex,
 		getTargetIndex: () => targetIndex,
+		getCardPose: (index) => cardPoses[index],
+		subscribe(listener) {
+			listeners.add(listener);
+			return () => {
+				listeners.delete(listener);
+			};
+		},
 		hoverCard,
 		measure,
 		destroy() {
 			destroyed = true;
+			listeners.clear();
 			glideAnim?.cancel();
 			detailsAnim?.cancel();
 			hoverAnim?.cancel();

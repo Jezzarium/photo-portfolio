@@ -1,9 +1,11 @@
 import { clamp01, lerp } from '#lib/motion/math.ts';
-import type {
-	FlightRect,
-	ImageFrame,
-	PortalElements,
-	PortalPositioning
+import {
+	offsetFlightRect,
+	offsetImageFrame,
+	type FlightRect,
+	type ImageFrame,
+	type PortalElements,
+	type PortalPositioning
 } from './flight-portal.ts';
 
 /** Minimum box dimension (px) to guard against divide-by-zero on degenerate boxes. */
@@ -12,6 +14,12 @@ const MIN_BOX_DIMENSION_PX = 1;
 const MIN_ASPECT_RATIO = 0.01;
 /** Minimum normalized scrim fade window span to guard against zero-length windows. */
 const MIN_SCRIM_WINDOW_SPAN = 0.001;
+/** Minimum parallax delta (px) required to trigger a redundant frame re-apply. */
+const PARALLAX_EPSILON_PX = 0.05;
+/** Local z-index of the shadow layer once reparented inside its receiving switcher card. */
+const ATTACHED_SHADOW_Z_INDEX = '1';
+/** Local z-index of the portal layer once reparented inside its receiving switcher card. */
+const ATTACHED_PORTAL_Z_INDEX = '2';
 
 /** Axis-aligned bounding box spanning both the start and end rectangles of a flight. */
 export interface UnionBox {
@@ -48,6 +56,10 @@ export interface FlightGeometry {
 
 /** Pure per-frame values applied to the portal layers without any layout reads. */
 export interface FlightFrame {
+	frameLeft: number;
+	frameTop: number;
+	frameRight: number;
+	frameBottom: number;
 	clipTop: number;
 	clipRight: number;
 	clipBottom: number;
@@ -75,10 +87,29 @@ export interface FlightDriverOptions {
 	scrimStart: number;
 	scrimEnd: number;
 	scrimWindow: [number, number];
+	/** Optional pure notification invoked whenever a frame is applied (avoid layout reads). */
+	onFrame?: (frame: FlightFrame) => void;
 }
 
 export interface FlightProgressProxy {
 	progress: number;
+}
+
+export interface AdaptiveFlightDriver {
+	/** Plain accessor target (`progress` only) passed directly to Anime.js `animate()`. */
+	proxy: FlightProgressProxy;
+	/**
+	 * Reparents the portal & shadow from `document.body` (`fixed`) into `containerEl` (`absolute`),
+	 * shifting coordinates into `containerEl`'s local frame (`toRect` anchored at `(0, 0)`) so the
+	 * flight inherits the card's live 3D transform, opacity, blur, and z-index order.
+	 */
+	attachToContainer(containerEl: HTMLElement): void;
+	/** Updates the horizontal target image offset (px, e.g. card parallax) and re-applies the frame. */
+	setTargetImageOffsetX(offsetX: number): void;
+	/** Returns the latest computed frame in the driver's current coordinate space. */
+	getLastFrame(): FlightFrame;
+	/** Returns true once the portal has been reparented into its card container. */
+	isAttached(): boolean;
 }
 
 function buildFlightGeometry(options: FlightDriverOptions): FlightGeometry {
@@ -139,7 +170,11 @@ function buildFlightGeometry(options: FlightDriverOptions): FlightGeometry {
  * Pure per-frame calculation for the union-box clip-path, cover-fit image transform, bottom-anchored
  * scrim fade, and background shadow transform at normalized flight `progress` (`0` to `1`).
  */
-export function computeFlightFrame(geometry: FlightGeometry, progress: number): FlightFrame {
+export function computeFlightFrame(
+	geometry: FlightGeometry,
+	progress: number,
+	toImageOffsetX = 0
+): FlightFrame {
 	const { fromRect, toRect, fromImage, toImage, unionBox } = geometry;
 
 	// 1. Interpolate the visible rounded frame in the flight's coordinate space.
@@ -158,7 +193,7 @@ export function computeFlightFrame(geometry: FlightGeometry, progress: number): 
 	const clipLeft = Math.max(0, frameLeft - unionBox.left);
 
 	// 3. Glide & scale the photo, enforcing minimum cover scale at every intermediate aspect ratio.
-	const imageCenterX = lerp(fromImage.centerX, toImage.centerX, progress);
+	const imageCenterX = lerp(fromImage.centerX, toImage.centerX + toImageOffsetX, progress);
 	const imageCenterY = lerp(fromImage.centerY, toImage.centerY, progress);
 	const frameCenterX = (frameLeft + frameRight) / 2;
 	const frameCenterY = (frameTop + frameBottom) / 2;
@@ -188,6 +223,10 @@ export function computeFlightFrame(geometry: FlightGeometry, progress: number): 
 	const shadowScaleY = frameHeight / Math.max(MIN_BOX_DIMENSION_PX, toRect.height);
 
 	return {
+		frameLeft,
+		frameTop,
+		frameRight,
+		frameBottom,
 		clipTop,
 		clipRight,
 		clipBottom,
@@ -216,10 +255,11 @@ export function applyFlightFrame(elements: PortalElements, frame: FlightFrame): 
 
 /**
  * Configures the portal onto the union bounding box of `fromRect` and `toRect` so the entire flight
- * runs with zero layout reflows, returning an accessor proxy driven by Anime.js.
+ * runs with zero layout reflows, returning both an Anime.js accessor proxy and controls to reparent
+ * into a moving card container or track live horizontal image parallax mid-flight.
  */
-export function createFlightDriver(options: FlightDriverOptions): FlightProgressProxy {
-	const geometry = buildFlightGeometry(options);
+export function createAdaptiveFlightDriver(options: FlightDriverOptions): AdaptiveFlightDriver {
+	let geometry = buildFlightGeometry(options);
 	const { portal, shadow, image, scrim } = options.elements;
 	const { unionBox, toRect } = geometry;
 	const position: PortalPositioning = options.positioning ?? 'fixed';
@@ -251,6 +291,15 @@ export function createFlightDriver(options: FlightDriverOptions): FlightProgress
 	});
 
 	let currentProgress = 0;
+	let toImageOffsetX = 0;
+	let attached = false;
+	let lastFrame = computeFlightFrame(geometry, 0, 0);
+
+	function applyCurrentFrame(): void {
+		lastFrame = computeFlightFrame(geometry, currentProgress, toImageOffsetX);
+		applyFlightFrame(options.elements, lastFrame);
+		options.onFrame?.(lastFrame);
+	}
 
 	const proxy: FlightProgressProxy = {
 		get progress() {
@@ -258,10 +307,64 @@ export function createFlightDriver(options: FlightDriverOptions): FlightProgress
 		},
 		set progress(value: number) {
 			currentProgress = value;
-			applyFlightFrame(options.elements, computeFlightFrame(geometry, value));
+			applyCurrentFrame();
 		}
 	};
 
+	function attachToContainer(containerEl: HTMLElement): void {
+		if (attached) return;
+		attached = true;
+
+		const anchorX = geometry.toRect.left;
+		const anchorY = geometry.toRect.top;
+		geometry = buildFlightGeometry({
+			...options,
+			fromRect: offsetFlightRect(geometry.fromRect, -anchorX, -anchorY),
+			toRect: offsetFlightRect(geometry.toRect, -anchorX, -anchorY),
+			fromImage: offsetImageFrame(geometry.fromImage, -anchorX, -anchorY),
+			toImage: offsetImageFrame(geometry.toImage, -anchorX, -anchorY),
+			positioning: 'absolute'
+		});
+
+		Object.assign(portal.style, {
+			position: 'absolute',
+			left: `${geometry.unionBox.left.toFixed(2)}px`,
+			top: `${geometry.unionBox.top.toFixed(2)}px`,
+			zIndex: ATTACHED_PORTAL_Z_INDEX
+		});
+
+		Object.assign(shadow.style, {
+			position: 'absolute',
+			left: `${geometry.toRect.left.toFixed(2)}px`,
+			top: `${geometry.toRect.top.toFixed(2)}px`,
+			zIndex: ATTACHED_SHADOW_Z_INDEX
+		});
+
+		containerEl.append(shadow, portal);
+		applyCurrentFrame();
+	}
+
+	function setTargetImageOffsetX(offsetX: number): void {
+		if (Math.abs(offsetX - toImageOffsetX) < PARALLAX_EPSILON_PX) return;
+		toImageOffsetX = offsetX;
+		applyCurrentFrame();
+	}
+
 	proxy.progress = 0;
-	return proxy;
+
+	return {
+		proxy,
+		attachToContainer,
+		setTargetImageOffsetX,
+		getLastFrame: () => lastFrame,
+		isAttached: () => attached
+	};
+}
+
+/**
+ * Configures the portal onto the union bounding box of `fromRect` and `toRect` so the entire flight
+ * runs with zero layout reflows, returning an accessor proxy driven by Anime.js.
+ */
+export function createFlightDriver(options: FlightDriverOptions): FlightProgressProxy {
+	return createAdaptiveFlightDriver(options).proxy;
 }

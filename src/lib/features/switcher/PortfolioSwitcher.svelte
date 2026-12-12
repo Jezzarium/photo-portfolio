@@ -117,7 +117,9 @@
 				if (returning) {
 					finishClosePortfolio({
 						rootEl: root,
-						activeCardEl: cards[startIndex]
+						activeCardEl: cards[startIndex],
+						activeCardIndex: startIndex,
+						switcher: ctrl
 					}).then((cleanup) => {
 						if (!alive) {
 							cleanup();

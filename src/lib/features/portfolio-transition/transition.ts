@@ -10,7 +10,7 @@ import { ensureEditor, isEditorReady } from '#lib/dev/editor.ts';
 import { readElementRectWithRadius } from '#lib/motion/dom-geometry.ts';
 import { computeCoverSize } from '#lib/motion/math.ts';
 import { prefersReducedMotion } from '#lib/motion/physics.ts';
-import { createFlightDriver } from './flight-frame.ts';
+import { createAdaptiveFlightDriver, createFlightDriver, type FlightFrame } from './flight-frame.ts';
 import {
 	clearPendingFlight,
 	consumePendingFlight,
@@ -38,6 +38,26 @@ const MIN_VISIBLE_BANNER_PX = 60;
 const MAX_DOCUMENT_FLIGHT_SPAN_PX = 2400;
 /** Matches `.card-media`'s resting parallax overscale when estimating an unmeasured return target. */
 const CARD_MEDIA_ZOOM_SCALE = 1.1;
+/** Timeline delay (ms) before switcher chrome and side cards begin revealing on return. */
+const RETURN_SETTLE_DELAY_MS = 160;
+/** Minimum strip position delta (in cards) treated as active switcher movement during close flight. */
+const SWITCHER_MOVE_EPSILON = 0.0005;
+/** Matches `.switcher-stage`'s horizontal edge mask gradient fade band (5% on each side). */
+const STAGE_MASK_EDGE_RATIO = 0.05;
+
+export interface CloseFlightCardPose {
+	visible: boolean;
+	translateX: number;
+	scale: number;
+	mediaParallaxX: number;
+}
+
+export interface CloseFlightSwitcher {
+	getPosition(): number;
+	getTargetIndex(): number;
+	getCardPose(index: number): CloseFlightCardPose | undefined;
+	subscribe(listener: () => void): () => void;
+}
 
 let activeFlightAnim: JSAnimation | undefined;
 let activeTimeline: Timeline | undefined;
@@ -435,11 +455,16 @@ export async function startClosePortfolio(slug: string): Promise<boolean> {
 /**
  * Called on `/` mount when returning from `/[trip]`.
  * Contracts the floating hero portal smoothly back into the active switcher card while the
- * blurred side cards and switcher chrome settle back into place.
+ * blurred side cards and switcher chrome settle back into place. If the user immediately scrolls,
+ * drags, or steps the switcher mid-flight, the portal reparents into the returning card's local
+ * coordinate space so it tracks the card's live 3D motion, scale, opacity, blur, parallax, and
+ * z-ordering without lingering in the center of the screen.
  */
 export async function finishClosePortfolio(opts: {
 	rootEl: HTMLElement;
 	activeCardEl: HTMLElement | undefined;
+	activeCardIndex?: number;
+	switcher?: CloseFlightSwitcher;
 }): Promise<() => void> {
 	const flight = consumePendingFlight('close');
 	if (!flight) return () => {};
@@ -447,9 +472,10 @@ export async function finishClosePortfolio(opts: {
 	if (!isEditorReady()) await ensureEditor();
 	clearActiveTimeline();
 
-	const activeFrame = opts.activeCardEl?.querySelector<HTMLElement>('.card-frame');
+	const activeCardEl = opts.activeCardEl;
+	const activeFrame = activeCardEl?.querySelector<HTMLElement>('.card-frame');
 	const activeImgEl = activeFrame?.querySelector<HTMLImageElement>('img');
-	if (!activeFrame || prefersReducedMotion()) {
+	if (!activeCardEl || !activeFrame || prefersReducedMotion()) {
 		if (activeFrame) activeFrame.style.visibility = '';
 		removeFlightElements(flight);
 		return () => {};
@@ -468,9 +494,63 @@ export async function finishClosePortfolio(opts: {
 				),
 				aspectRatio: flight.fromImage.aspectRatio
 			};
+	const stageEl = opts.rootEl.querySelector<HTMLElement>('.switcher-stage');
+	const stageRect = stageEl?.getBoundingClientRect();
+	const stageLocalTop = stageRect ? stageRect.top - toRect.top : -Infinity;
+	const stageLocalBottom = stageRect ? stageRect.bottom - toRect.top : Infinity;
+	const stageLocalLeft = stageRect ? stageRect.left - toRect.left : -Infinity;
+	const stageLocalRight = stageRect ? stageRect.right - toRect.left : Infinity;
+	const stageMaskMarginX = stageRect ? stageRect.width * STAGE_MASK_EDGE_RATIO : 0;
+
 	activeFrame.style.visibility = 'hidden';
 
-	const returnProxy = createFlightDriver({
+	let attachedToCard = false;
+	let stageMaskLifted = false;
+
+	const restoreStageMask = () => {
+		if (!stageMaskLifted || !stageEl) return;
+		stageMaskLifted = false;
+		stageEl.style.maskImage = '';
+		stageEl.style.webkitMaskImage = '';
+	};
+
+	const syncStageMask = (frame: FlightFrame) => {
+		if (!stageEl || !attachedToCard) return;
+		const pose =
+			opts.switcher && opts.activeCardIndex !== undefined
+				? opts.switcher.getCardPose(opts.activeCardIndex)
+				: undefined;
+		if (pose && !pose.visible) {
+			restoreStageMask();
+			return;
+		}
+		const scale = pose?.scale ?? 1;
+		const translateX = pose?.translateX ?? 0;
+		const halfW = toRect.width / 2;
+		const halfH = toRect.height / 2;
+		const scaledTop = halfH + (frame.frameTop - halfH) * scale;
+		const scaledBottom = halfH + (frame.frameBottom - halfH) * scale;
+		const overflowsY = scaledTop < stageLocalTop || scaledBottom > stageLocalBottom;
+
+		if (!stageMaskLifted) {
+			if (overflowsY) {
+				stageMaskLifted = true;
+				stageEl.style.maskImage = 'none';
+				stageEl.style.webkitMaskImage = 'none';
+			}
+		} else if (!overflowsY) {
+			const scaledLeft = halfW + translateX + (frame.frameLeft - halfW) * scale;
+			const scaledRight = halfW + translateX + (frame.frameRight - halfW) * scale;
+			const insideMaskX =
+				scaledLeft >= stageLocalLeft + stageMaskMarginX &&
+				scaledRight <= stageLocalRight - stageMaskMarginX;
+			if (insideMaskX) {
+				restoreStageMask();
+			}
+		}
+	};
+
+	const returnDriver = createAdaptiveFlightDriver({
 		elements: flight,
 		fromRect: flight.fromRect,
 		fromImage: flight.fromImage,
@@ -479,18 +559,24 @@ export async function finishClosePortfolio(opts: {
 		positioning: 'fixed',
 		scrimStart: 1,
 		scrimEnd: 0,
-		scrimWindow: [0, 0.55]
+		scrimWindow: [0, 0.55],
+		onFrame: syncStageMask
 	});
 
 	let cardRevealed = false;
+	let unsubscribeSwitcher: (() => void) | undefined;
+
 	const revealCard = () => {
 		if (cardRevealed) return;
 		cardRevealed = true;
+		unsubscribeSwitcher?.();
+		unsubscribeSwitcher = undefined;
+		restoreStageMask();
 		activeFrame.style.visibility = '';
 		removeFlightElements(flight);
 	};
 
-	const returnAnim = animate(returnProxy, {
+	const returnAnim = animate(returnDriver.proxy, {
 		id: 'Portfolio cover return',
 		progress: { from: 0, to: 1 },
 		duration: 540,
@@ -504,7 +590,12 @@ export async function finishClosePortfolio(opts: {
 
 	const headerEl = opts.rootEl.querySelector<HTMLElement>('.switcher-header');
 	const footerWrapEl = opts.rootEl.querySelector<HTMLElement>('.switcher-footer');
-	const trackEl = opts.rootEl.querySelector<HTMLElement>('.switcher-stage .track');
+	// Animate side cards' inner `.card-link` wrappers rather than `.track` so the returning card's
+	// container stays at opacity 1 / scale 1 if the portal reparents into it mid-flight.
+	const sideCardLinks = Array.from(opts.rootEl.querySelectorAll<HTMLElement>('.card'))
+		.filter((card) => card !== activeCardEl)
+		.map((card) => card.querySelector<HTMLElement>('.card-link'))
+		.filter((el): el is HTMLElement => !!el);
 
 	const settleTl = createTimeline({
 		id: 'Switcher return settle',
@@ -539,9 +630,9 @@ export async function finishClosePortfolio(opts: {
 		);
 	}
 
-	if (trackEl) {
+	if (sideCardLinks.length) {
 		settleTl.add(
-			trackEl,
+			sideCardLinks,
 			{
 				id: 'Return side cards',
 				opacity: { from: 0, to: 1 },
@@ -560,6 +651,16 @@ export async function finishClosePortfolio(opts: {
 	let raf2 = 0;
 	let cancelled = false;
 	let cleanedUp = false;
+	let playbackStarted = false;
+
+	const startPlayback = () => {
+		if (playbackStarted || cancelled || activeFlightAnim !== returnAnim) return;
+		playbackStarted = true;
+		cancelAnimationFrame(raf1);
+		cancelAnimationFrame(raf2);
+		returnAnim.play();
+		settleTl.play();
+	};
 
 	const cleanup = () => {
 		if (cleanedUp) return;
@@ -576,12 +677,42 @@ export async function finishClosePortfolio(opts: {
 
 	trackActiveFlight(returnAnim, cleanup);
 
-	raf1 = requestAnimationFrame(() => {
-		raf2 = requestAnimationFrame(() => {
-			if (cancelled || activeFlightAnim !== returnAnim) return;
-			returnAnim.play();
-			settleTl.play();
+	const syncSwitcherMotion = () => {
+		if (cardRevealed || cancelled || !opts.switcher || opts.activeCardIndex === undefined) return;
+		const cardIndex = opts.activeCardIndex;
+		const moved =
+			Math.abs(opts.switcher.getPosition() - cardIndex) > SWITCHER_MOVE_EPSILON ||
+			opts.switcher.getTargetIndex() !== cardIndex;
+
+		if (moved && !attachedToCard) {
+			attachedToCard = true;
+			returnDriver.attachToContainer(activeCardEl);
+			startPlayback();
+			if (settleTl.currentTime < RETURN_SETTLE_DELAY_MS) {
+				settleTl.seek(RETURN_SETTLE_DELAY_MS);
+			}
+		}
+
+		if (attachedToCard) {
+			const pose = opts.switcher.getCardPose(cardIndex);
+			if (pose) {
+				returnDriver.setTargetImageOffsetX(pose.mediaParallaxX);
+			}
+			syncStageMask(returnDriver.getLastFrame());
+		}
+	};
+
+	if (opts.switcher && opts.activeCardIndex !== undefined) {
+		unsubscribeSwitcher = opts.switcher.subscribe(syncSwitcherMotion);
+		syncSwitcherMotion();
+	}
+
+	if (!playbackStarted) {
+		raf1 = requestAnimationFrame(() => {
+			raf2 = requestAnimationFrame(() => {
+				startPlayback();
+			});
 		});
-	});
+	}
 	return cleanup;
 }

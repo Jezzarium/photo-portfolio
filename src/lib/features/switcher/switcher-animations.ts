@@ -12,7 +12,7 @@ import {
 
 /** Distance threshold below which gliding snaps straight to the target slot. */
 const SNAP_EPSILON = 0.001;
-/** Short momentum projection window (seconds) on drag/wheel release. */
+/** Short momentum projection window (seconds) on pointer drag release. */
 const MOMENTUM_THROW_SECONDS = 0.18;
 /** Cap on momentum projection (in cards) so throws land cleanly at most one neighbor away. */
 const MAX_MOMENTUM_THROW_CARDS = 0.85;
@@ -22,9 +22,9 @@ export interface SwitcherController {
 	goTo(index: number, immediate?: boolean): void;
 	/** Step relative to the current target index (e.g. -1 or +1). */
 	step(delta: number): void;
-	/** Directly scrub the continuous position during drag or wheel input. */
+	/** Directly scrub the continuous position during pointer drag input. */
 	scrub(nextPosition: number): void;
-	/** Release drag/wheel with optional velocity (in cards/sec) and glide to the target index. */
+	/** Release pointer drag with optional velocity (in cards/sec) and glide to the target index. */
 	settle(velocityCardsPerSec?: number): void;
 	/** Current continuous position along the strip. */
 	getPosition(): number;
@@ -221,6 +221,16 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 	function goTo(index: number, immediate = false): void {
 		if (destroyed || cardCount === 0) return;
 		const clampedIndex = clampIndex(index);
+		if (
+			!immediate &&
+			clampedIndex === targetIndex &&
+			glideAnim &&
+			!glideAnim.completed &&
+			!glideAnim.cancelled &&
+			!glideAnim.paused
+		) {
+			return;
+		}
 		targetIndex = clampedIndex;
 		rememberedIndex = clampedIndex;
 		glideAnim?.cancel();

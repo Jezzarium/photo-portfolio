@@ -133,9 +133,9 @@
 		display: flex;
 		flex-direction: column;
 		min-height: 0;
-		padding-top: calc(clamp(16px, 2.4vh, 28px) + env(safe-area-inset-top));
+		padding-top: calc(clamp(16px, 4.2vh, 52px) + env(safe-area-inset-top));
 		padding-right: calc(var(--gutter) + env(safe-area-inset-right));
-		padding-bottom: 0;
+		padding-bottom: clamp(12px, 2.6vh, 30px);
 		padding-left: calc(var(--gutter) + env(safe-area-inset-left));
 		overflow: hidden;
 	}

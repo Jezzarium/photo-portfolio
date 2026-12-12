@@ -1,4 +1,4 @@
-import { ORIGIN } from '../images.ts';
+import { ORIGIN } from '../media/images.ts';
 import { placeholderTrips } from './placeholders.ts';
 import type { Trip } from './types.ts';
 

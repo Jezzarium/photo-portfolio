@@ -27,3 +27,8 @@ export interface Trip {
 	/** Marks local placeholder portfolios added for designing the multi-portfolio switcher. */
 	isPlaceholder?: boolean;
 }
+
+/** Returns the trip's designated cover photo, falling back to its first photo if unset or missing. */
+export function getCoverPhoto(trip: Trip): Photo | undefined {
+	return trip.photos.find((photo) => photo.id === trip.cover) ?? trip.photos[0];
+}

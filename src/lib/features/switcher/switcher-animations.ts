@@ -1,6 +1,21 @@
 import { animate, createTimeline, cubicBezier, utils, type JSAnimation, type Timeline } from 'animejs';
 import { ensureEditor, isEditorReady } from '#lib/dev/editor.ts';
-import { reducedMotion } from '#lib/springs.ts';
+import { clamp } from '#lib/motion/math.ts';
+import { prefersReducedMotion } from '#lib/motion/physics.ts';
+import {
+	DEFAULT_CARD_WIDTH_PX,
+	applyCardPose,
+	computeCardPose,
+	rubberBandStripPosition,
+	type StageFeel
+} from './card-layout.ts';
+
+/** Distance threshold below which gliding snaps straight to the target slot. */
+const SNAP_EPSILON = 0.001;
+/** Short momentum projection window (seconds) on drag/wheel release. */
+const MOMENTUM_THROW_SECONDS = 0.18;
+/** Cap on momentum projection (in cards) so throws land cleanly at most one neighbor away. */
+const MAX_MOMENTUM_THROW_CARDS = 0.85;
 
 export interface SwitcherController {
 	/** Jump or glide to a portfolio index. */
@@ -39,21 +54,21 @@ export interface MountSwitcherOptions {
 /** Remembers which portfolio was focused when navigating into a trip and back. */
 let rememberedIndex = 0;
 
-export function setRememberedIndex(index: number) {
+export function setRememberedIndex(index: number): void {
 	rememberedIndex = Math.max(0, index);
 }
 
 export function getRememberedIndex(count: number): number {
 	if (count <= 0) return 0;
-	return Math.max(0, Math.min(count - 1, rememberedIndex));
+	return clamp(rememberedIndex, 0, count - 1);
 }
 
 export async function mountSwitcher(options: MountSwitcherOptions): Promise<SwitcherController> {
 	if (!isEditorReady()) await ensureEditor();
 
 	const { root, cards, detailsEl, onActiveChange, onPositionChange } = options;
-	const count = cards.length;
-	const photoEls = cards.map((card) => card.querySelector<HTMLElement>('.card-media'));
+	const cardCount = cards.length;
+	const cardMediaEls = cards.map((card) => card.querySelector<HTMLElement>('.card-media'));
 
 	// Tunable stage depth & focus parameters exposed directly in the Anime.js Editor.
 	let sideScale = 0.78;
@@ -64,9 +79,9 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 	let parallax = 42;
 	let spacing = 0.96;
 
-	let cardWidth = 380;
-	let currentPos = Math.max(0, Math.min(count - 1, options.initialIndex));
-	let targetIndex = Math.round(currentPos);
+	let cardWidth = DEFAULT_CARD_WIDTH_PX;
+	let currentPosition = clamp(options.initialIndex, 0, Math.max(0, cardCount - 1));
+	let targetIndex = Math.round(currentPosition);
 	let activeIndex = targetIndex;
 	let destroyed = false;
 
@@ -75,79 +90,43 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 	let hoverAnim: JSAnimation | undefined;
 	let introTimeline: Timeline | undefined;
 
-	function clampIndex(i: number): number {
-		return Math.max(0, Math.min(count - 1, i));
+	function clampIndex(index: number): number {
+		return clamp(index, 0, Math.max(0, cardCount - 1));
 	}
 
-	function rubberBand(pos: number): number {
-		if (count <= 1) return 0;
-		const max = count - 1;
-		if (pos < 0) return pos * 0.28;
-		if (pos > max) return max + (pos - max) * 0.28;
-		return pos;
-	}
-
-	function measure() {
-		const first = cards[0];
-		if (!first) return;
-		const w = first.offsetWidth;
-		if (w > 0) cardWidth = w;
+	function measure(): void {
+		const firstCard = cards[0];
+		if (!firstCard) return;
+		const measuredWidth = firstCard.offsetWidth;
+		if (measuredWidth > 0) cardWidth = measuredWidth;
 		renderCards();
 	}
 
-	function renderCards() {
-		if (destroyed || count === 0) return;
+	function renderCards(): void {
+		if (destroyed || cardCount === 0) return;
 
-		const stepX = cardWidth * spacing;
+		const feel: StageFeel = {
+			sideScale,
+			sideBlur,
+			sideOpacity,
+			sideDepth,
+			sideTilt,
+			parallax,
+			spacing
+		};
 
-		for (let i = 0; i < count; i++) {
-			const card = cards[i];
-			const d = i - currentPos;
-			const abs = Math.abs(d);
-
-			const k = Math.min(abs, 1);
-			const beyond = Math.max(0, abs - 1);
-
-			// Smoothly fade all the way to 0 before hiding so cards never pop at the edges.
-			const outerFade = beyond <= 0 ? 1 : Math.max(0, 1 - beyond / 1.9);
-			const opacity =
-				beyond <= 0 ? 1 - (1 - sideOpacity) * k : sideOpacity * Math.pow(outerFade, 1.6);
-
-			if (opacity <= 0.004) {
-				card.style.opacity = '0';
-				card.style.visibility = 'hidden';
-				card.style.pointerEvents = 'none';
-				continue;
-			}
-			card.style.visibility = 'visible';
-			card.style.pointerEvents = '';
-
-			const x = Math.sign(d) * (k * stepX + Math.min(beyond, 1.5) * stepX * 0.8);
-			const scale = Math.max(0.55, 1 - (1 - sideScale) * k - Math.min(beyond, 1.5) * 0.08);
-			const z = -sideDepth * k - Math.min(beyond, 1.5) * sideDepth * 0.45;
-			const rotY = -Math.sign(d) * sideTilt * Math.min(abs, 1.35);
-			const blur = sideBlur * k + Math.min(beyond, 1.5) * sideBlur * 0.55;
-			const zIndex = Math.round(100 - abs * 20);
-
-			card.style.transform = `translate3d(${x.toFixed(2)}px, 0px, ${z.toFixed(2)}px) rotateY(${rotY.toFixed(2)}deg) scale(${scale.toFixed(4)})`;
-			card.style.opacity = opacity.toFixed(3);
-			card.style.filter = blur < 0.05 ? '' : `blur(${blur.toFixed(2)}px)`;
-			card.style.zIndex = String(zIndex);
-
-			const media = photoEls[i];
-			if (media) {
-				const px = Math.max(-1.4, Math.min(1.4, d)) * -parallax;
-				media.style.transform = `translate3d(${px.toFixed(2)}px, 0px, 0px) scale(1.1)`;
-			}
+		for (let index = 0; index < cardCount; index++) {
+			const pose = computeCardPose(index - currentPosition, cardWidth, feel);
+			applyCardPose(cards[index], cardMediaEls[index], pose);
 		}
 
-		onPositionChange?.(currentPos);
+		onPositionChange?.(currentPosition);
 
-		const nearest = clampIndex(Math.round(currentPos));
-		if (nearest !== activeIndex) {
-			activeIndex = nearest;
-			rememberedIndex = nearest;
-			onActiveChange(nearest);
+		const nearestIndex = clampIndex(Math.round(currentPosition));
+		if (nearestIndex !== activeIndex) {
+			activeIndex = nearestIndex;
+			rememberedIndex = nearestIndex;
+			onActiveChange(nearestIndex);
 			animateDetailsSwap();
 		}
 	}
@@ -157,50 +136,50 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 		get sideScale() {
 			return sideScale;
 		},
-		set sideScale(v: number) {
-			sideScale = v;
+		set sideScale(value: number) {
+			sideScale = value;
 			renderCards();
 		},
 		get sideBlur() {
 			return sideBlur;
 		},
-		set sideBlur(v: number) {
-			sideBlur = v;
+		set sideBlur(value: number) {
+			sideBlur = value;
 			renderCards();
 		},
 		get sideOpacity() {
 			return sideOpacity;
 		},
-		set sideOpacity(v: number) {
-			sideOpacity = v;
+		set sideOpacity(value: number) {
+			sideOpacity = value;
 			renderCards();
 		},
 		get sideDepth() {
 			return sideDepth;
 		},
-		set sideDepth(v: number) {
-			sideDepth = v;
+		set sideDepth(value: number) {
+			sideDepth = value;
 			renderCards();
 		},
 		get sideTilt() {
 			return sideTilt;
 		},
-		set sideTilt(v: number) {
-			sideTilt = v;
+		set sideTilt(value: number) {
+			sideTilt = value;
 			renderCards();
 		},
 		get parallax() {
 			return parallax;
 		},
-		set parallax(v: number) {
-			parallax = v;
+		set parallax(value: number) {
+			parallax = value;
 			renderCards();
 		},
 		get spacing() {
 			return spacing;
 		},
-		set spacing(v: number) {
-			spacing = v;
+		set spacing(value: number) {
+			spacing = value;
 			renderCards();
 		}
 	};
@@ -219,16 +198,16 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 	// Plain accessor target for smooth portfolio gliding (editable duration & bezier curve).
 	const trackProxy = {
 		get position() {
-			return currentPos;
+			return currentPosition;
 		},
-		set position(v: number) {
-			currentPos = v;
+		set position(value: number) {
+			currentPosition = value;
 			renderCards();
 		}
 	};
 
-	function animateDetailsSwap() {
-		if (destroyed || reducedMotion()) return;
+	function animateDetailsSwap(): void {
+		if (destroyed || prefersReducedMotion()) return;
 		detailsAnim?.cancel();
 		detailsAnim = animate(detailsEl, {
 			id: 'Active details swap',
@@ -239,48 +218,55 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 		});
 	}
 
-	function goTo(index: number, immediate = false) {
-		if (destroyed || count === 0) return;
-		const clamped = clampIndex(index);
-		targetIndex = clamped;
-		rememberedIndex = clamped;
+	function goTo(index: number, immediate = false): void {
+		if (destroyed || cardCount === 0) return;
+		const clampedIndex = clampIndex(index);
+		targetIndex = clampedIndex;
+		rememberedIndex = clampedIndex;
 		glideAnim?.cancel();
 
-		if (immediate || reducedMotion() || Math.abs(currentPos - clamped) < 0.001) {
-			currentPos = clamped;
+		if (
+			immediate ||
+			prefersReducedMotion() ||
+			Math.abs(currentPosition - clampedIndex) < SNAP_EPSILON
+		) {
+			currentPosition = clampedIndex;
 			renderCards();
 			return;
 		}
 
 		glideAnim = animate(trackProxy, {
 			id: 'Portfolio focus glide',
-			position: clamped,
+			position: clampedIndex,
 			duration: 680,
 			ease: cubicBezier(0.22, 1, 0.36, 1)
 		});
 	}
 
-	function step(delta: number) {
+	function step(delta: number): void {
 		goTo(targetIndex + delta);
 	}
 
-	function scrub(nextPosition: number) {
-		if (destroyed || count === 0) return;
+	function scrub(nextPosition: number): void {
+		if (destroyed || cardCount === 0) return;
 		glideAnim?.cancel();
-		currentPos = rubberBand(nextPosition);
-		targetIndex = clampIndex(Math.round(currentPos));
+		currentPosition = rubberBandStripPosition(nextPosition, cardCount);
+		targetIndex = clampIndex(Math.round(currentPosition));
 		renderCards();
 	}
 
-	function settle(velocityCardsPerSec = 0) {
-		if (destroyed || count === 0) return;
-		// Project a short momentum throw (~180ms) clamped to +/- 1 neighbor for crisp editorial feel.
-		const projected = currentPos + Math.max(-0.85, Math.min(0.85, velocityCardsPerSec * 0.18));
-		goTo(Math.round(projected));
+	function settle(velocityCardsPerSec = 0): void {
+		if (destroyed || cardCount === 0) return;
+		const momentumOffset = clamp(
+			velocityCardsPerSec * MOMENTUM_THROW_SECONDS,
+			-MAX_MOMENTUM_THROW_CARDS,
+			MAX_MOMENTUM_THROW_CARDS
+		);
+		goTo(Math.round(currentPosition + momentumOffset));
 	}
 
-	function hoverCard(frame: HTMLElement | null, entering: boolean) {
-		if (destroyed || !frame || reducedMotion()) return;
+	function hoverCard(frame: HTMLElement | null, entering: boolean): void {
+		if (destroyed || !frame || prefersReducedMotion()) return;
 		hoverAnim?.cancel();
 		if (entering) {
 			hoverAnim = animate(frame, {
@@ -302,7 +288,7 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 	measure();
 
 	// Entrance choreography timeline (scrubbable & savable in the Anime.js Editor).
-	if (!reducedMotion() && !options.skipIntro) {
+	if (!prefersReducedMotion() && !options.skipIntro) {
 		const headerEl = root.querySelector<HTMLElement>('.switcher-header');
 		const stageEl = root.querySelector<HTMLElement>('.switcher-stage');
 		const railEl = root.querySelector<HTMLElement>('.switcher-rail');
@@ -377,7 +363,7 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 		step,
 		scrub,
 		settle,
-		getPosition: () => currentPos,
+		getPosition: () => currentPosition,
 		getActiveIndex: () => activeIndex,
 		getTargetIndex: () => targetIndex,
 		hoverCard,

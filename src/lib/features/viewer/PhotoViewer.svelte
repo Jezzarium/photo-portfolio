@@ -1,0 +1,394 @@
+<script lang="ts">
+	import { onMount, untrack } from 'svelte';
+	import { afterNavigate, goto, onNavigate } from '$app/navigation';
+	import type { Photo as PhotoData, Trip } from '#lib/content/types.ts';
+	import { getGalleryHandoff } from '#lib/features/gallery/handoff.svelte.ts';
+	import { preload, ratio, sizes, srcset } from '#lib/media/images.ts';
+	import Photo from '#lib/media/Photo.svelte';
+	import { prefersReducedMotion } from '#lib/motion/physics.ts';
+	import { navigateUp } from '#lib/navigation/history.ts';
+	import { createHeroFlightController, revealThumbnailInGrid } from './hero-flight.ts';
+	import { createViewerPager, slideTransformCss, trackTransformCss } from './pager.ts';
+	import { createPointerGestureHandler } from './pointer-gestures.ts';
+	import ViewerCaption from './ViewerCaption.svelte';
+	import { createWheelGestureHandler } from './wheel-gestures.ts';
+
+	let {
+		trip,
+		photo,
+		index,
+		prev,
+		next
+	}: {
+		trip: Trip;
+		photo: PhotoData;
+		index: number;
+		prev: PhotoData | undefined;
+		next: PhotoData | undefined;
+	} = $props();
+
+	const handoff = getGalleryHandoff();
+	const closeHref = $derived(`/${trip.slug}`);
+	const photoHref = (photoId: string) => `/${trip.slug}/${photoId}`;
+	const lastPageIndex = $derived(trip.photos.length - 1);
+
+	let viewerEl: HTMLElement | undefined;
+	let stageEl: HTMLElement | undefined;
+	let trackEl: HTMLElement | undefined;
+	let backdropEl: HTMLElement | undefined;
+	let asideEl = $state<HTMLElement | undefined>();
+
+	// Where the underlying gallery is scrolled to. The page is locked while the viewer is open,
+	// so this only shifts when revealing an offscreen thumbnail before closing.
+	const initialScrollTop = typeof scrollY === 'number' ? scrollY : 0;
+	const pinViewerToScroll = () => {
+		if (viewerEl) viewerEl.style.top = `${scrollY}px`;
+	};
+
+	// Opened from the grid (rather than deep-linked): fly in from its thumbnail.
+	const openedFromGrid = untrack(() => handoff.takeOpenedPhoto(photo.id));
+	const initialIndex = untrack(() => index);
+
+	let targetPage = $state(initialIndex);
+	let visibleStartPage = $state(initialIndex);
+	let visibleEndPage = $state(initialIndex);
+	/** Photo id currently zoomed in; its slide requests the highest resolution image available. */
+	let zoomedPhotoId = $state<string | undefined>(undefined);
+
+	const heroFlight = createHeroFlightController({
+		getStageElement: () => stageEl,
+		getTrackElement: () => trackEl,
+		getBackdropElement: () => backdropEl,
+		getAsideElement: () => asideEl,
+		getCurrentPhotoId: () => trip.photos[targetPage].id,
+		setHiddenThumbId: (photoId) => {
+			handoff.hiddenThumbId = photoId;
+		},
+		setZoomedPhotoId: (photoId) => {
+			zoomedPhotoId = photoId;
+		},
+		pinViewerToScroll,
+		onDismissNavigate: () => navigateUp(closeHref)
+	});
+
+	const pager = createViewerPager({
+		initialPage: initialIndex,
+		getLastPageIndex: () => lastPageIndex,
+		getStageElement: () => stageEl,
+		getTrackElement: () => trackEl,
+		onVisibleWindowChange: (startPage, endPage) => {
+			visibleStartPage = startPage;
+			visibleEndPage = endPage;
+		},
+		onTargetPageChange: (pageIndex) => {
+			targetPage = pageIndex;
+		},
+		onBeforePageChange: (pageIndex) => {
+			heroFlight.clipStageIfOpening();
+			if (zoomedPhotoId) heroFlight.unzoomPhoto();
+			revealThumbnailInGrid(trip.photos[pageIndex].id, pinViewerToScroll);
+		},
+		onSyncUrlToPage: (pageIndex) => {
+			goto(photoHref(trip.photos[pageIndex].id), { reset: false, replace: true });
+		}
+	});
+
+	const pointerGestures = createPointerGestureHandler({
+		getStageElement: () => stageEl,
+		getLastPageIndex: () => lastPageIndex,
+		isZoomed: () => Boolean(zoomedPhotoId),
+		isWheelGestureActive: () => wheelGestures.isAnyGestureActive(),
+		pager,
+		heroFlight
+	});
+
+	const wheelGestures = createWheelGestureHandler({
+		getLastPageIndex: () => lastPageIndex,
+		getCurrentPhotoId: () => trip.photos[targetPage].id,
+		isZoomed: () => Boolean(zoomedPhotoId),
+		setZoomedPhotoId: (photoId) => {
+			zoomedPhotoId = photoId;
+		},
+		isPointerGestureActive: () => pointerGestures.isActive(),
+		pager,
+		heroFlight
+	});
+
+	// Keep the currently visible span, target page, and one neighbor on each side mounted.
+	const visibleSlides = $derived.by(() => {
+		const { startIndex, endIndex } = pager.getVisibleSlideWindow(
+			visibleStartPage,
+			visibleEndPage,
+			targetPage
+		);
+		return trip.photos
+			.slice(startIndex, endIndex + 1)
+			.map((slidePhoto, offset) => ({ photo: slidePhoto, index: startIndex + offset }));
+	});
+
+	// Direction the caption drifts in: along the swipe direction when paging, upward on open.
+	let previousIndex = initialIndex;
+	const captionDriftDirection = $derived.by(() => {
+		const direction = Math.sign(index - previousIndex);
+		previousIndex = index;
+		return direction;
+	});
+
+	function attachViewer(element: HTMLElement) {
+		viewerEl = element;
+		const rootElement = document.documentElement;
+		rootElement.classList.add('locked');
+		element.addEventListener('wheel', wheelGestures.handleWheel, { passive: false });
+
+		return () => {
+			viewerEl = undefined;
+			element.removeEventListener('wheel', wheelGestures.handleWheel);
+			heroFlight.destroy();
+			wheelGestures.destroy();
+			pager.stop();
+			rootElement.classList.remove('locked');
+			rootElement.style.removeProperty('--tint');
+			rootElement.style.removeProperty('--veil');
+			rootElement.style.transition = '';
+			handoff.hiddenThumbId = undefined;
+		};
+	}
+
+	function attachBackdrop(element: HTMLElement) {
+		backdropEl = element;
+		return () => {
+			backdropEl = undefined;
+		};
+	}
+
+	// The root paints the scrollbar gutter, so keep its tint aligned with the backdrop.
+	function syncRootTint(color: string) {
+		return () => {
+			document.documentElement.style.setProperty('--tint', color);
+		};
+	}
+
+	function attachStage(element: HTMLElement) {
+		stageEl = element;
+		return () => {
+			stageEl = undefined;
+		};
+	}
+
+	function attachTrack(element: HTMLElement) {
+		trackEl = element;
+		return () => {
+			trackEl = undefined;
+		};
+	}
+
+	// Decode neighboring slides ahead of time so they never pop in mid-swipe.
+	function preloadAdjacentSlides(currentTrip: Trip, currentPage: number) {
+		return () => {
+			for (const neighbor of [
+				currentTrip.photos[currentPage - 1],
+				currentTrip.photos[currentPage + 1]
+			]) {
+				if (neighbor) preload(srcset(currentTrip, neighbor), sizes.viewer(neighbor));
+			}
+		};
+	}
+
+	// Run the opening hero flight once after the viewer and its slide DOM are mounted.
+	onMount(() => {
+		heroFlight.runOpeningFlight(openedFromGrid, photo.id);
+	});
+
+	// Sync external route changes (prev/next links or browser history) into the pager.
+	afterNavigate(() => {
+		pager.syncFromRoute(
+			index,
+			pointerGestures.isDragging() || wheelGestures.isHorizontalSwipeActive()
+		);
+	});
+
+	// Hold closing navigation until the photo lands back on its grid thumbnail.
+	onNavigate(({ to }) => {
+		if (to?.params?.photo || to?.params?.trip !== trip.slug || prefersReducedMotion()) return;
+		return heroFlight.flyBackToThumbnail();
+	});
+
+	function handleKeyDown(event: KeyboardEvent) {
+		if (pointerGestures.isActive() || wheelGestures.isVerticalTossActive()) return;
+		if (event.key === 'Escape') navigateUp(closeHref);
+		else if (event.key === 'ArrowLeft' && targetPage > 0) pager.goToPage(targetPage - 1);
+		else if (event.key === 'ArrowRight' && targetPage < lastPageIndex) {
+			pager.goToPage(targetPage + 1);
+		}
+	}
+</script>
+
+<svelte:window onkeydown={handleKeyDown} onscroll={pinViewerToScroll} />
+
+<div
+	class={['viewer', { opening: Boolean(openedFromGrid) }]}
+	style:top="{initialScrollTop}px"
+	role="dialog"
+	aria-modal="true"
+	aria-label={photo.title}
+	{@attach attachViewer}
+	{@attach preloadAdjacentSlides(trip, targetPage)}
+>
+	<div
+		class="backdrop"
+		style:--tint={photo.color}
+		{@attach attachBackdrop}
+		{@attach syncRootTint(photo.color)}
+	></div>
+
+	<!-- Drag sideways to page and down to close, pinch or double-tap to zoom; the buttons and arrow
+	     keys cover paging and closing. -->
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<div
+		class={['stage', { zoomed: Boolean(zoomedPhotoId) }]}
+		{@attach attachStage}
+		onpointerdown={pointerGestures.onPointerDown}
+		onpointermove={pointerGestures.onPointerMove}
+		onpointerup={pointerGestures.onPointerUp}
+		onpointercancel={pointerGestures.onPointerUp}
+	>
+		<div class="track" style:transform={trackTransformCss(initialIndex)} {@attach attachTrack}>
+			{#each visibleSlides as { photo: slidePhoto, index: slideIndex } (slidePhoto.id)}
+				{@const isCurrent = slideIndex === targetPage}
+				<div
+					class="slide"
+					style:transform={slideTransformCss(slideIndex)}
+					data-current={isCurrent || null}
+					aria-hidden={!isCurrent || null}
+				>
+					<Photo
+						class="shot"
+						{trip}
+						photo={slidePhoto}
+						sizes={slidePhoto.id === zoomedPhotoId ? '400vw' : sizes.viewer(slidePhoto)}
+						eager
+						fetchpriority={isCurrent ? 'high' : 'low'}
+						preview={slidePhoto.id === openedFromGrid?.id ? openedFromGrid.preview : undefined}
+						style="--ar: {ratio(slidePhoto)}"
+					/>
+				</div>
+			{/each}
+		</div>
+	</div>
+
+	<ViewerCaption
+		{photo}
+		{index}
+		totalCount={trip.photos.length}
+		prevHref={prev ? photoHref(prev.id) : undefined}
+		nextHref={next ? photoHref(next.id) : undefined}
+		driftDirection={captionDriftDirection}
+		isOpening={Boolean(openedFromGrid)}
+		bind:asideEl
+	/>
+</div>
+
+<style>
+	/* Covers the screen where the page is scrolled to (it's locked while open), absolutely
+	   positioned rather than fixed: Safari fills its see-through toolbars with a solid colour
+	   while a fixed element covers the screen edges, and only swaps that colour once things have
+	   settled, so they'd snap after every open and close. */
+	.viewer {
+		position: absolute;
+		top: 0;
+		left: 0;
+		width: 100vw; /* also cover the scrollbar gutter */
+		height: 100dvh;
+		z-index: 10;
+		display: grid;
+		grid-template-columns: 1fr 360px;
+		overscroll-behavior: none;
+		touch-action: none; /* nothing scrolls the page out from under it */
+	}
+
+	/* Its own layer so swiping down (which sets its opacity) can fade it to reveal the grid
+	   underneath. Changing photos shifts its colour (a crossfade would let the grid show through).
+	   It reaches under Safari's see-through toolbars, so they show it too. */
+	.backdrop {
+		position: absolute;
+		inset: -50vh 0;
+		z-index: -1;
+		background: color-mix(in oklab, var(--tint) 14%, var(--bg));
+		transition: background-color 300ms ease;
+	}
+
+	/* Opened from the grid: the backdrop fades in around the photo flying in. In CSS
+	   rather than a script animation, so it can't override a drag that starts meanwhile. */
+	.opening .backdrop {
+		animation: fade-in 250ms cubic-bezier(0.33, 1, 0.68, 1) backwards;
+	}
+
+	@keyframes fade-in {
+		from {
+			opacity: 0;
+		}
+	}
+
+	/* Above the aside, so a photo dragged down to close isn't hidden behind the caption. */
+	.stage {
+		position: relative;
+		z-index: 1;
+		overflow-x: clip;
+		touch-action: none;
+	}
+
+	/* Zoomed in, the photo stays inside its slide's padding, clear of the caption and the edges
+	   (until it flies off to close). */
+	.stage.zoomed {
+		cursor: grab;
+	}
+
+	.stage.zoomed:not(:global(.flying)) .slide[data-current] {
+		clip-path: inset(var(--pad));
+	}
+
+	/* While opening, closing or dragging down to close, the photo may leave the stage; its
+	   neighbours stay put. */
+	.stage:global(.flying) {
+		overflow: visible;
+	}
+
+	.stage:global(.flying) .slide:not([data-current]) {
+		visibility: hidden;
+	}
+
+	.track {
+		position: absolute;
+		inset: 0;
+		will-change: transform;
+	}
+
+	.slide {
+		position: absolute;
+		inset: 0;
+		container-type: size;
+		display: grid;
+		place-items: center;
+		--pad: 40px;
+		padding: var(--pad);
+	}
+
+	/* Size the image box to the photo itself (not a letterboxed frame), so it
+	   flies between the real photo edges. */
+	.slide :global(.shot) {
+		width: min(100cqw, 100cqh * var(--ar));
+		aspect-ratio: var(--ar);
+	}
+
+	@media (max-width: 899px) {
+		.viewer {
+			grid-template-columns: 1fr;
+			grid-template-rows: 1fr auto;
+		}
+
+		/* Clear of the back button. */
+		.slide {
+			--pad: 76px 0 16px;
+		}
+	}
+</style>

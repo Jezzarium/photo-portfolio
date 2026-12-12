@@ -1,50 +1,37 @@
 <script lang="ts">
 	import { onNavigate } from '$app/navigation';
 	import { page } from '$app/state';
-	import font from '#lib/fonts/google-sans-latin.woff2?url';
 	import {
 		startClosePortfolio,
 		startOpenPortfolio
-	} from '#lib/animations/portfolio-transition.ts';
-	import { cameFrom, trackHistory } from '#lib/history.ts';
-	import { reducedMotion, springCSS } from '#lib/springs.ts';
+	} from '#lib/features/portfolio-transition/transition.ts';
+	import font from '#lib/fonts/google-sans-latin.woff2?url';
+	import { prefersReducedMotion, springCSS } from '#lib/motion/physics.ts';
+	import { cameFromPath, trackNavigationHistory } from '#lib/navigation/history.ts';
+	import { syncSafariThemeChrome } from '#lib/navigation/safari-theme.ts';
 	import '../app.css';
 
 	let { children } = $props();
 
-	let main: HTMLElement;
+	let main: HTMLElement | undefined;
 	let isHome = $derived(!page.params.trip);
 	let up = $derived(page.params.photo ? `/${page.params.trip}` : '/');
 
-	trackHistory();
+	trackNavigationHistory();
 
-	$effect(() => {
-		document.documentElement.classList.toggle('home', isHome);
-		return () => document.documentElement.classList.remove('home');
-	});
-
-	// iOS Safari caches the floating address bar & top bar tint across live light/dark
-	// switches unless we nudge both the active theme-color meta tag and body's background.
-	$effect(() => {
-		const mq = window.matchMedia('(prefers-color-scheme: dark)');
-		const syncSafariChrome = () => {
-			const color = mq.matches ? '#0e0e0e' : '#edece9';
-			const selector = mq.matches
-				? 'meta[name="theme-color"][media*="dark"]'
-				: 'meta[name="theme-color"][media*="light"]';
-			const meta = document.querySelector<HTMLMetaElement>(selector);
-			if (meta) {
-				meta.setAttribute('content', '');
-				requestAnimationFrame(() => meta.setAttribute('content', color));
-			}
-			document.body.style.backgroundColor = color;
-			requestAnimationFrame(() => {
-				document.body.style.backgroundColor = '';
-			});
+	function attachMain(node: HTMLElement) {
+		main = node;
+		return () => {
+			if (main === node) main = undefined;
 		};
-		mq.addEventListener('change', syncSafariChrome);
-		return () => mq.removeEventListener('change', syncSafariChrome);
-	});
+	}
+
+	function syncHomeClass(home: boolean) {
+		return () => {
+			document.documentElement.classList.toggle('home', home);
+			return () => document.documentElement.classList.remove('home');
+		};
+	}
 
 	// Moving between the home switcher and a portfolio runs a shared-element cover flight.
 	// Within a trip, photos fly between the grid and the viewer instead (see the photo route).
@@ -55,7 +42,7 @@
 		const toPhoto = navigation.to?.params?.photo;
 
 		if (fromTrip === toTrip) return;
-		if (reducedMotion()) return;
+		if (prefersReducedMotion()) return;
 
 		// Opening a portfolio from the home switcher: fly the focused cover into the hero banner.
 		if (!fromTrip && toTrip && !toPhoto) {
@@ -69,8 +56,11 @@
 			if (flew) return;
 		}
 
+		if (!main) return;
+		const mainEl = main;
+
 		// Fallback soft fade (e.g. returning when the hero banner is scrolled offscreen).
-		const out = main.animate(
+		const out = mainEl.animate(
 			{ opacity: [1, 0] },
 			{ duration: 120, easing: 'cubic-bezier(0.11, 0, 0.5, 0)', fill: 'forwards' }
 		);
@@ -78,7 +68,7 @@
 		navigation.complete
 			.then(
 				() =>
-					main.animate(
+					mainEl.animate(
 						{ opacity: [0, 1] },
 						{ duration: 240, easing: 'cubic-bezier(0.5, 1, 0.89, 1)' }
 					).finished
@@ -92,7 +82,7 @@
 	<!-- Fetched alongside the page's CSS rather than after it, so text usually renders in it from
 	     the first paint instead of swapping in (and reflowing) later. -->
 	<link rel="preload" href={font} as="font" type="font/woff2" crossorigin="anonymous" />
-	{@html `<style>${springCSS}</style>`}
+	<svelte:element this={'style'}>{springCSS}</svelte:element>
 </svelte:head>
 
 <!-- Firefox ignores -webkit-user-drag, so stop image and link drags here too. iOS Safari only
@@ -107,7 +97,7 @@
 		data-sveltekit-reset={page.params.photo ? 'false' : null}
 		onclick={(e) => {
 			// Step back rather than adding an entry, so the browser's back doesn't reopen this page.
-			if (!cameFrom(up)) return;
+			if (!cameFromPath(up)) return;
 			e.preventDefault();
 			history.back();
 		}}
@@ -117,12 +107,20 @@
 	</a>
 {/if}
 
-<main bind:this={main} class:home={isHome}>
+<main
+	{@attach attachMain}
+	{@attach syncHomeClass(isHome)}
+	{@attach () => syncSafariThemeChrome()}
+	class={{ home: isHome }}
+>
 	{@render children()}
 </main>
 
-<footer class:compact={isHome}>
-	<p>Photographs © {new Date().getFullYear()} <a href="https://jabourjailibilodeau.ca">Justin Abourjaili-Bilodeau</a>. All rights reserved.</p>
+<footer class={{ compact: isHome }}>
+	<p>
+		Photographs © {new Date().getFullYear()}
+		<a href="https://jabourjailibilodeau.ca">Justin Abourjaili-Bilodeau</a>. All rights reserved.
+	</p>
 </footer>
 
 <style>

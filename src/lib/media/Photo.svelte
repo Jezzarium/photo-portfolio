@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { HTMLImgAttributes } from 'svelte/elements';
+	import type { Photo, Trip } from '../content/types.ts';
 	import { blurred, fallback, srcset } from './images.ts';
-	import type { Photo, Trip } from './content/types.ts';
 
 	/**
 	 * A photo that shows its blurred placeholder (with a soft light sweep) until the
@@ -32,22 +32,22 @@
 		preview?: string;
 	} & Omit<HTMLImgAttributes, 'src' | 'srcset' | 'sizes' | 'class' | 'style'> = $props();
 
-	let img: HTMLImageElement;
+	let placeholderBackground = $derived(preview ? `url("${preview}")` : blurred(photo));
 
-	// In case an image somehow finished before the listener could see it.
-	$effect(() => {
+	// In case an image somehow finished before the global load listener could see it.
+	function markLoadedIfComplete(img: HTMLImageElement) {
 		if (img.complete && img.naturalWidth) img.setAttribute('data-loaded', '');
-	});
+	}
 </script>
 
 <span
-	class="photo {className}"
+	class={['photo', className]}
 	{style}
 	style:background-color={photo.color}
-	style:background-image={preview ? `url("${preview}")` : blurred(photo)}
+	style:background-image={placeholderBackground}
 >
 	<img
-		bind:this={img}
+		{@attach markLoadedIfComplete}
 		src={fallback(trip, photo)}
 		srcset={srcset(trip, photo)}
 		{sizes}
@@ -92,7 +92,12 @@
 	.sweep {
 		position: absolute;
 		inset: 0;
-		background: linear-gradient(100deg, transparent 30%, rgb(255 255 255 / 0.16) 50%, transparent 70%);
+		background: linear-gradient(
+			100deg,
+			transparent 30%,
+			rgb(255 255 255 / 0.16) 50%,
+			transparent 70%
+		);
 		transform: translateX(-100%);
 		animation: sweep 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 		animation-delay: calc(var(--i, 0) * 70ms);

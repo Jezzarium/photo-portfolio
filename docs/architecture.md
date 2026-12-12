@@ -130,7 +130,7 @@ Shared primitives under `lib/motion/`, `lib/media/`, `lib/content/`, and `lib/na
 ### Screen 1 — Portfolio Switcher (`src/lib/features/switcher/`)
 
 - **`card-layout.ts`** contains pure geometry with named `CARD_FALLOFF` constants. Given a card's continuous `offsetFromCenter` (`cardIndex - stripPosition`), `computeCardPose()` outputs `{ visible, x, z, rotateY, scale, opacity, blur, zIndex, parallaxX }`. `applyCardPose()` writes those styles to the DOM.
-- **`switcher-input.ts`** handles horizontal pointer dragging (locking axis after 6 px slop, smoothing velocity, suppressing accidental link clicks after drags), mouse/trackpad wheel scrubbing with settle momentum, and keyboard shortcuts (`ArrowLeft`, `ArrowRight`, `Home`, `End`, `Enter`).
+- **`switcher-input.ts`** handles horizontal pointer dragging (locking axis after 6 px slop, smoothing velocity, suppressing accidental link clicks after drags), step-based mouse/trackpad wheel navigation (`WheelStepper` for crisp 1-tick = 1-portfolio stepping with trackpad threshold & momentum filtering), and keyboard shortcuts (`ArrowLeft`, `ArrowRight`, `Home`, `End`, `Enter`).
 - **`switcher-animations.ts`** mounts the Anime.js controller:
   - Exposes `stageFeel` via `utils.set(...)` so side card scale, blur, opacity, depth, tilt, parallax, and spacing can be tuned live in `@animatorkit/editor`.
   - Glides `trackProxy.position` smoothly when snapping or stepping, animates active metadata swaps, handles hover lift on desktop pointers, and plays the entrance timeline (`Switcher intro`).

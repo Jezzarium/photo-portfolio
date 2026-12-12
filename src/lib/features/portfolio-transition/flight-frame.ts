@@ -1,5 +1,10 @@
 import { clamp01, lerp } from '#lib/motion/math.ts';
-import type { FlightRect, ImageFrame, PendingFlight, PortalElements } from './flight-portal.ts';
+import type {
+	FlightRect,
+	ImageFrame,
+	PortalElements,
+	PortalPositioning
+} from './flight-portal.ts';
 
 /** Minimum box dimension (px) to guard against divide-by-zero on degenerate boxes. */
 const MIN_BOX_DIMENSION_PX = 1;
@@ -60,9 +65,13 @@ export interface FlightFrame {
 }
 
 export interface FlightDriverOptions {
-	flight: PendingFlight;
+	elements: PortalElements;
+	fromRect: FlightRect;
+	fromImage: ImageFrame;
 	toRect: FlightRect;
 	toImage: ImageFrame;
+	/** Use `'absolute'` to scroll natively with the document, or `'fixed'` for viewport-locked flights. */
+	positioning?: PortalPositioning;
 	scrimStart: number;
 	scrimEnd: number;
 	scrimWindow: [number, number];
@@ -73,8 +82,7 @@ export interface FlightProgressProxy {
 }
 
 function buildFlightGeometry(options: FlightDriverOptions): FlightGeometry {
-	const { flight, toRect, toImage, scrimStart, scrimEnd, scrimWindow } = options;
-	const { fromRect, fromImage } = flight;
+	const { fromRect, fromImage, toRect, toImage, scrimStart, scrimEnd, scrimWindow } = options;
 
 	const fromRight = fromRect.left + fromRect.width;
 	const fromBottom = fromRect.top + fromRect.height;
@@ -134,7 +142,7 @@ function buildFlightGeometry(options: FlightDriverOptions): FlightGeometry {
 export function computeFlightFrame(geometry: FlightGeometry, progress: number): FlightFrame {
 	const { fromRect, toRect, fromImage, toImage, unionBox } = geometry;
 
-	// 1. Interpolate the visible rounded frame in viewport coordinates.
+	// 1. Interpolate the visible rounded frame in the flight's coordinate space.
 	const frameLeft = lerp(fromRect.left, toRect.left, progress);
 	const frameTop = lerp(fromRect.top, toRect.top, progress);
 	const frameRight = lerp(geometry.fromRight, geometry.toRight, progress);
@@ -197,7 +205,7 @@ export function computeFlightFrame(geometry: FlightGeometry, progress: number): 
 	};
 }
 
-/** Applies a computed `FlightFrame` to the fixed portal DOM elements (compositor-only writes). */
+/** Applies a computed `FlightFrame` to the portal DOM elements (compositor-only writes). */
 export function applyFlightFrame(elements: PortalElements, frame: FlightFrame): void {
 	elements.portal.style.clipPath = `inset(${frame.clipTop.toFixed(2)}px ${frame.clipRight.toFixed(2)}px ${frame.clipBottom.toFixed(2)}px ${frame.clipLeft.toFixed(2)}px round ${frame.borderRadius.toFixed(2)}px)`;
 	elements.image.style.transform = `translate3d(${frame.imageTranslateX.toFixed(2)}px, ${frame.imageTranslateY.toFixed(2)}px, 0px) scale(${frame.imageScale.toFixed(4)})`;
@@ -212,10 +220,12 @@ export function applyFlightFrame(elements: PortalElements, frame: FlightFrame): 
  */
 export function createFlightDriver(options: FlightDriverOptions): FlightProgressProxy {
 	const geometry = buildFlightGeometry(options);
-	const { portal, shadow, image, scrim } = options.flight;
+	const { portal, shadow, image, scrim } = options.elements;
 	const { unionBox, toRect } = geometry;
+	const position: PortalPositioning = options.positioning ?? 'fixed';
 
 	Object.assign(portal.style, {
+		position,
 		left: `${unionBox.left.toFixed(2)}px`,
 		top: `${unionBox.top.toFixed(2)}px`,
 		width: `${unionBox.width.toFixed(2)}px`,
@@ -232,6 +242,7 @@ export function createFlightDriver(options: FlightDriverOptions): FlightProgress
 
 	// Base the shadow element on `toRect` so it lands at exact `scale(1, 1)` with crisp target radius.
 	Object.assign(shadow.style, {
+		position,
 		left: `${toRect.left.toFixed(2)}px`,
 		top: `${toRect.top.toFixed(2)}px`,
 		width: `${toRect.width.toFixed(2)}px`,
@@ -247,7 +258,7 @@ export function createFlightDriver(options: FlightDriverOptions): FlightProgress
 		},
 		set progress(value: number) {
 			currentProgress = value;
-			applyFlightFrame(options.flight, computeFlightFrame(geometry, value));
+			applyFlightFrame(options.elements, computeFlightFrame(geometry, value));
 		}
 	};
 

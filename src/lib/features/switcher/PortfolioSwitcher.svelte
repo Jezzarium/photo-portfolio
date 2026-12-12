@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { getCoverPhoto, type Trip } from '#lib/content/types.ts';
 	import {
+		clearPendingFlight,
 		finishClosePortfolio,
 		getPendingCloseSlug,
 		hasPendingFlight
@@ -85,14 +86,15 @@
 
 			const returning = hasPendingFlight('close');
 			const startIndex = untrack(() => activeIndex);
+			const hiddenFrame = returning
+				? cards[startIndex]?.querySelector<HTMLElement>('.card-frame')
+				: undefined;
 
-			if (returning) {
-				const frame = cards[startIndex]?.querySelector<HTMLElement>('.card-frame');
-				if (frame) frame.style.visibility = 'hidden';
-			}
+			if (hiddenFrame) hiddenFrame.style.visibility = 'hidden';
 
 			let alive = true;
 			let resizeObserver: ResizeObserver | undefined;
+			let cleanupClose: (() => void) | undefined;
 
 			mountSwitcher({
 				root,
@@ -116,12 +118,24 @@
 					finishClosePortfolio({
 						rootEl: root,
 						activeCardEl: cards[startIndex]
+					}).then((cleanup) => {
+						if (!alive) {
+							cleanup();
+							return;
+						}
+						cleanupClose = cleanup;
 					});
 				}
 			});
 
 			return () => {
 				alive = false;
+				cleanupClose?.();
+				cleanupClose = undefined;
+				if (returning && hasPendingFlight('close')) {
+					clearPendingFlight();
+					if (hiddenFrame) hiddenFrame.style.visibility = '';
+				}
 				resizeObserver?.disconnect();
 				controller?.destroy();
 				controller = undefined;

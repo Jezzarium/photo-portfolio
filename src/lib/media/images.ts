@@ -9,7 +9,7 @@ export const ORIGIN = 'https://r2.jabourjailibilodeau.ca/photos';
 const FALLBACK_MAX_WIDTH = 960;
 /** Catalogue cards use a 4:5 (0.8) aspect ratio frame with `object-fit: cover`. */
 const CARD_FRAME_ASPECT_RATIO = 0.8;
-const CARD_MAX_COLUMN_PX = 432;
+const CARD_MAX_COLUMN_PX = 520;
 const THUMB_ROW_MOBILE_PX = 260;
 const THUMB_ROW_DESKTOP_PX = 440;
 /** Gaussian blur radius as a fraction of the photo's longer side, matching the ~12px placeholder. */

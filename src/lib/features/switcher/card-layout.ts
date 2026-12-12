@@ -36,7 +36,7 @@ export interface InitialCardStyle {
 }
 
 /** Default card width (px) used before the first DOM measurement completes. */
-export const DEFAULT_CARD_WIDTH_PX = 380;
+export const DEFAULT_CARD_WIDTH_PX = 440;
 
 /**
  * Falloff curves governing how cards recede beyond the immediate neighbors (`|offset| > 1`).
@@ -76,7 +76,7 @@ export const CARD_FALLOFF = {
 } as const;
 
 /** Default initial SSR pose constants matching the resting `Switcher stage feel` values. */
-const INITIAL_CARD_STEP_PX = 365;
+const INITIAL_CARD_STEP_PX = 422;
 const INITIAL_SIDE_DEPTH_PX = 150;
 const INITIAL_SIDE_TILT_DEG = 9;
 const INITIAL_SIDE_SCALE = 0.78;

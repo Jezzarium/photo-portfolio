@@ -302,8 +302,8 @@
 		min-height: 0;
 		display: flex;
 		flex-direction: column;
-		justify-content: space-between;
-		gap: clamp(8px, 1.6vh, 18px);
+		justify-content: center;
+		container-type: size;
 	}
 
 	/* Soft room-tint wash echoing the focused portfolio's dominant tone.
@@ -322,6 +322,8 @@
 	}
 
 	.switcher-header {
+		position: relative;
+		z-index: 2;
 		display: flex;
 		justify-content: center;
 		align-items: center;
@@ -336,15 +338,29 @@
 		text-wrap: balance;
 	}
 
-	/* Full-bleed horizontal focus stage extending edge-to-edge past --gutter. */
+	/* Full-bleed horizontal focus stage extending edge-to-edge past --gutter.
+	   --stage-gap controls the visual breathing room between the card and header/footer;
+	   --stage-pad-y extends the masked box vertically so drop shadows and hover lift never clip,
+	   while negative margin-block keeps the tight visual rhythm. */
 	.switcher-stage {
+		--stage-chrome: 168px;
+		--stage-gap: clamp(16px, 3.4cqh, 34px);
+		--stage-pad-y: max(var(--stage-gap), 48px);
+		--stage-bleed: calc(var(--stage-pad-y) - var(--stage-gap));
+		--card-h: clamp(
+			140px,
+			min(calc(100cqh - var(--stage-chrome) - var(--stage-gap) * 2), calc(82cqw / 0.73)),
+			620px
+		);
+		--card-w: min(82cqw, calc(var(--card-h) * 0.82));
 		position: relative;
-		flex: 1;
-		min-height: 220px;
+		z-index: 1;
+		flex: 0 0 auto;
+		height: calc(var(--card-h) + var(--stage-pad-y) * 2);
+		margin-block: calc(var(--stage-bleed) * -1);
 		margin-inline: calc(var(--gutter) * -1);
 		touch-action: pan-y;
 		cursor: grab;
-		container-type: size;
 		-webkit-mask-image: linear-gradient(
 			to right,
 			transparent 0%,
@@ -371,8 +387,6 @@
 	}
 
 	.card {
-		--card-h: clamp(200px, 78cqh, 500px);
-		--card-w: min(72cqw, calc(var(--card-h) * 0.82));
 		position: absolute;
 		top: 50%;
 		left: 50%;
@@ -469,18 +483,19 @@
 	}
 
 	.switcher-footer {
+		position: relative;
+		z-index: 2;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
-		gap: clamp(10px, 1.8vh, 16px);
-		padding-bottom: 4px;
+		gap: clamp(10px, 1.5vh, 14px);
 		flex-shrink: 0;
 	}
 
 	.switcher-details-slot {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
-		align-items: center;
+		align-items: start;
 		justify-items: center;
 		width: 100%;
 	}
@@ -591,6 +606,10 @@
 	}
 
 	@media (max-width: 720px) {
+		.switcher-stage {
+			--stage-chrome: 196px;
+		}
+
 		.open-pill {
 			opacity: 1;
 			transform: none;

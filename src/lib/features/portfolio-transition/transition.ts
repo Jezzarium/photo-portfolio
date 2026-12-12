@@ -18,6 +18,9 @@ import {
 	getPendingCloseSlug,
 	getPendingOpenSrc,
 	hasPendingFlight,
+	offsetFlightRect,
+	offsetImageFrame,
+	readAbsoluteOriginOffset,
 	readImageFrame,
 	removeFlightElements,
 	setActiveFlightCanceller,
@@ -31,16 +34,18 @@ export { clearPendingFlight, getPendingCloseSlug, getPendingOpenSrc, hasPendingF
 const MAX_CASCADED_GRID_ITEMS = 12;
 /** Minimum visible height (px) inside the viewport required to fly the hero banner back. */
 const MIN_VISIBLE_BANNER_PX = 60;
+/** Upper height guard (px) for document-space union boxes when restoring a deep scroll position. */
+const MAX_DOCUMENT_FLIGHT_SPAN_PX = 2400;
 /** Matches `.card-media`'s resting parallax overscale when estimating an unmeasured return target. */
 const CARD_MEDIA_ZOOM_SCALE = 1.1;
 
 let activeFlightAnim: JSAnimation | undefined;
 let activeTimeline: Timeline | undefined;
 
-function trackActiveFlight(animation: JSAnimation): void {
+function trackActiveFlight(animation: JSAnimation, onCancel: () => void): void {
 	activeFlightAnim = animation;
 	setActiveFlightCanceller(() => {
-		animation.cancel();
+		onCancel();
 		if (activeFlightAnim === animation) activeFlightAnim = undefined;
 	});
 }
@@ -52,6 +57,11 @@ function untrackActiveFlight(animation: JSAnimation): void {
 	}
 }
 
+function clearActiveTimeline(): void {
+	activeTimeline?.revert();
+	activeTimeline = undefined;
+}
+
 /**
  * Called during `onNavigate` when leaving `/` for `/[trip]`.
  * Captures the focused portfolio card into a fixed portal (matching its exact zoomed crop) and
@@ -61,6 +71,7 @@ export async function startOpenPortfolio(slug: string): Promise<boolean> {
 	if (prefersReducedMotion()) return false;
 	if (!isEditorReady()) await ensureEditor();
 	clearPendingFlight();
+	clearActiveTimeline();
 
 	const activeFrame = document.querySelector<HTMLElement>('.card.active .card-frame');
 	const imgEl = activeFrame?.querySelector<HTMLImageElement>('img');
@@ -158,32 +169,59 @@ export async function finishOpenPortfolio(opts: {
 		return () => {};
 	}
 
-	activeTimeline?.revert();
-	activeTimeline = undefined;
+	clearActiveTimeline();
 
 	const flight = consumePendingFlight('open', slug);
 
 	if (flight) {
-		const toRect = readElementRectWithRadius(bannerEl);
-		const toCover = computeCoverSize(toRect.width, toRect.height, flight.fromImage.aspectRatio);
+		// Anchor the opening morph in document coordinates (`position: absolute`) so any immediate
+		// scroll moves the expanding cover, scrim, shadow, and hero copy together on the compositor
+		// without viewport-pinning or snapping on handoff.
+		const toViewportRect = readElementRectWithRadius(bannerEl);
+		const origin = readAbsoluteOriginOffset();
+		const fromRect = offsetFlightRect(flight.fromRect, origin.x, origin.y);
+		const fromImage = offsetImageFrame(flight.fromImage, origin.x, origin.y);
+		const toRect = offsetFlightRect(toViewportRect, origin.x, origin.y);
+
+		const unionHeight =
+			Math.max(fromRect.top + fromRect.height, toRect.top + toRect.height) -
+			Math.min(fromRect.top, toRect.top);
+		const maxFlightSpan = Math.max(window.innerHeight * 2.5, MAX_DOCUMENT_FLIGHT_SPAN_PX);
+		const bannerOffscreen =
+			toViewportRect.top + toViewportRect.height < MIN_VISIBLE_BANNER_PX ||
+			toViewportRect.top > window.innerHeight - MIN_VISIBLE_BANNER_PX;
+		if (bannerOffscreen && unionHeight > maxFlightSpan) {
+			removeFlightElements(flight);
+			onFlightStart?.();
+			onBannerReveal?.();
+			return () => {};
+		}
+
+		const toCover = computeCoverSize(toRect.width, toRect.height, fromImage.aspectRatio);
 		const toImage: ImageFrame = {
 			centerX: toRect.left + toRect.width / 2,
 			centerY: toRect.top + toRect.height / 2,
 			width: toCover.width,
 			height: toCover.height,
-			aspectRatio: flight.fromImage.aspectRatio
+			aspectRatio: fromImage.aspectRatio
 		};
 
 		const flightProxy = createFlightDriver({
-			flight,
+			elements: flight,
+			fromRect,
+			fromImage,
 			toRect,
 			toImage,
+			positioning: 'absolute',
 			scrimStart: 0,
 			scrimEnd: 1,
 			scrimWindow: [0.45, 1]
 		});
 
+		let bannerRevealed = false;
 		const revealBanner = () => {
+			if (bannerRevealed) return;
+			bannerRevealed = true;
 			onBannerReveal?.();
 			removeFlightElements(flight);
 		};
@@ -199,7 +237,6 @@ export async function finishOpenPortfolio(opts: {
 				untrackActiveFlight(flightAnim);
 			}
 		});
-		trackActiveFlight(flightAnim);
 
 		const enterTl = createTimeline({
 			id: 'Portfolio gallery enter',
@@ -243,15 +280,11 @@ export async function finishOpenPortfolio(opts: {
 		let raf1 = 0;
 		let raf2 = 0;
 		let cancelled = false;
-		raf1 = requestAnimationFrame(() => {
-			raf2 = requestAnimationFrame(() => {
-				if (cancelled) return;
-				flightAnim.play();
-				enterTl.play();
-			});
-		});
+		let cleanedUp = false;
 
-		return () => {
+		const cleanup = () => {
+			if (cleanedUp) return;
+			cleanedUp = true;
 			cancelled = true;
 			cancelAnimationFrame(raf1);
 			cancelAnimationFrame(raf2);
@@ -261,8 +294,21 @@ export async function finishOpenPortfolio(opts: {
 			enterTl.revert();
 			if (activeTimeline === enterTl) activeTimeline = undefined;
 		};
+
+		trackActiveFlight(flightAnim, cleanup);
+
+		raf1 = requestAnimationFrame(() => {
+			raf2 = requestAnimationFrame(() => {
+				if (cancelled) return;
+				flightAnim.play();
+				enterTl.play();
+			});
+		});
+
+		return cleanup;
 	}
 
+	clearPendingFlight();
 	onFlightStart?.();
 	onBannerReveal?.();
 
@@ -330,6 +376,7 @@ export async function startClosePortfolio(slug: string): Promise<boolean> {
 	if (prefersReducedMotion()) return false;
 	if (!isEditorReady()) await ensureEditor();
 	clearPendingFlight();
+	clearActiveTimeline();
 
 	const bannerEl = document.querySelector<HTMLElement>('.hero-banner');
 	const bannerMediaEl = bannerEl?.querySelector<HTMLElement>('.hero-banner-media');
@@ -393,17 +440,19 @@ export async function startClosePortfolio(slug: string): Promise<boolean> {
 export async function finishClosePortfolio(opts: {
 	rootEl: HTMLElement;
 	activeCardEl: HTMLElement | undefined;
-}): Promise<boolean> {
+}): Promise<() => void> {
 	const flight = consumePendingFlight('close');
-	if (!flight) return false;
+	if (!flight) return () => {};
 
 	if (!isEditorReady()) await ensureEditor();
+	clearActiveTimeline();
 
 	const activeFrame = opts.activeCardEl?.querySelector<HTMLElement>('.card-frame');
 	const activeImgEl = activeFrame?.querySelector<HTMLImageElement>('img');
 	if (!activeFrame || prefersReducedMotion()) {
+		if (activeFrame) activeFrame.style.visibility = '';
 		removeFlightElements(flight);
-		return false;
+		return () => {};
 	}
 
 	const toRect = readElementRectWithRadius(activeFrame);
@@ -422,13 +471,24 @@ export async function finishClosePortfolio(opts: {
 	activeFrame.style.visibility = 'hidden';
 
 	const returnProxy = createFlightDriver({
-		flight,
+		elements: flight,
+		fromRect: flight.fromRect,
+		fromImage: flight.fromImage,
 		toRect,
 		toImage,
+		positioning: 'fixed',
 		scrimStart: 1,
 		scrimEnd: 0,
 		scrimWindow: [0, 0.55]
 	});
+
+	let cardRevealed = false;
+	const revealCard = () => {
+		if (cardRevealed) return;
+		cardRevealed = true;
+		activeFrame.style.visibility = '';
+		removeFlightElements(flight);
+	};
 
 	const returnAnim = animate(returnProxy, {
 		id: 'Portfolio cover return',
@@ -437,12 +497,10 @@ export async function finishClosePortfolio(opts: {
 		ease: cubicBezier(0.32, 0.12, 0.16, 1),
 		autoplay: false,
 		onComplete: () => {
-			activeFrame.style.visibility = '';
-			removeFlightElements(flight);
+			revealCard();
 			untrackActiveFlight(returnAnim);
 		}
 	});
-	trackActiveFlight(returnAnim);
 
 	const headerEl = opts.rootEl.querySelector<HTMLElement>('.switcher-header');
 	const footerWrapEl = opts.rootEl.querySelector<HTMLElement>('.switcher-footer');
@@ -498,12 +556,32 @@ export async function finishClosePortfolio(opts: {
 	settleTl.init();
 	activeTimeline = settleTl;
 
-	requestAnimationFrame(() => {
-		requestAnimationFrame(() => {
-			if (activeFlightAnim !== returnAnim) return;
+	let raf1 = 0;
+	let raf2 = 0;
+	let cancelled = false;
+	let cleanedUp = false;
+
+	const cleanup = () => {
+		if (cleanedUp) return;
+		cleanedUp = true;
+		cancelled = true;
+		cancelAnimationFrame(raf1);
+		cancelAnimationFrame(raf2);
+		returnAnim.cancel();
+		untrackActiveFlight(returnAnim);
+		revealCard();
+		settleTl.revert();
+		if (activeTimeline === settleTl) activeTimeline = undefined;
+	};
+
+	trackActiveFlight(returnAnim, cleanup);
+
+	raf1 = requestAnimationFrame(() => {
+		raf2 = requestAnimationFrame(() => {
+			if (cancelled || activeFlightAnim !== returnAnim) return;
 			returnAnim.play();
 			settleTl.play();
 		});
 	});
-	return true;
+	return cleanup;
 }

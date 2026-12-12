@@ -3,7 +3,10 @@ import { computeCoverSize } from '#lib/motion/math.ts';
 
 export type FlightRect = RoundedRect;
 
-/** Center-anchored cover-fitted image dimensions in viewport coordinates. */
+/** CSS positioning mode for the floating cover portal (`absolute` tracks document scroll). */
+export type PortalPositioning = 'fixed' | 'absolute';
+
+/** Center-anchored cover-fitted image dimensions in the flight's coordinate space. */
 export interface ImageFrame {
 	centerX: number;
 	centerY: number;
@@ -89,6 +92,41 @@ export function clearPendingFlight(): void {
 		removeFlightElements(pendingFlight);
 		pendingFlight = undefined;
 	}
+}
+
+/**
+ * Returns the `(x, y)` offset to add to viewport coordinates (`getBoundingClientRect`)
+ * so they map to CSS `left` / `top` for `position: absolute` portal layers on `document.body`.
+ */
+export function readAbsoluteOriginOffset(): { x: number; y: number } {
+	for (const ancestor of [document.body, document.documentElement]) {
+		if (getComputedStyle(ancestor).position !== 'static') {
+			const rect = ancestor.getBoundingClientRect();
+			return {
+				x: -(rect.left + ancestor.clientLeft),
+				y: -(rect.top + ancestor.clientTop)
+			};
+		}
+	}
+	return { x: window.scrollX, y: window.scrollY };
+}
+
+/** Shifts a `FlightRect` by `(dx, dy)` (e.g. from viewport space into document space). */
+export function offsetFlightRect(rect: FlightRect, dx: number, dy: number): FlightRect {
+	return {
+		...rect,
+		left: rect.left + dx,
+		top: rect.top + dy
+	};
+}
+
+/** Shifts an `ImageFrame` center by `(dx, dy)` (e.g. from viewport space into document space). */
+export function offsetImageFrame(frame: ImageFrame, dx: number, dy: number): ImageFrame {
+	return {
+		...frame,
+		centerX: frame.centerX + dx,
+		centerY: frame.centerY + dy
+	};
 }
 
 /**

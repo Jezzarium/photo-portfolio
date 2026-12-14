@@ -146,9 +146,7 @@
 		text-transform: uppercase;
 		padding: 2px 8px;
 		border-radius: 999px;
-		background: rgb(255 255 255 / 0.18);
-		backdrop-filter: blur(8px);
-		-webkit-backdrop-filter: blur(8px);
+		background: rgb(0 0 0 / 0.32);
 	}
 
 	h1 {

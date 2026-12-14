@@ -16,8 +16,10 @@ import {
 	computeZoomedReleaseTarget,
 	DOUBLE_TAP_ZOOM_SCALE,
 	MAX_ZOOM_SCALE,
+	readZoomGeometry,
 	ZOOM_ACTIVE_EPSILON,
-	zoomAroundAnchor
+	zoomAroundAnchor,
+	type ZoomGeometry
 } from './zoom.ts';
 
 /** Movement (px) before a press locks into a drag gesture and picks an axis. */
@@ -33,6 +35,7 @@ type DragMode = 'horizontal-page' | 'vertical-dismiss' | 'zoomed-pan';
 
 interface ActivePinch {
 	photoElement: HTMLElement;
+	geometry: ZoomGeometry;
 	pointerIds: [number, number];
 	initialDistancePx: number;
 	initialMidpoint: Point;
@@ -53,6 +56,7 @@ interface ActiveDrag {
 	pullState?: PullToDismissState;
 	panState?: {
 		photoElement: HTMLElement;
+		geometry: ZoomGeometry;
 		initialTransform: ElementTransform;
 		currentTransform: ElementTransform;
 	};
@@ -108,15 +112,22 @@ export function createPointerGestureHandler(
 		if (!isDoubleTap || !photoElement) return;
 
 		const currentTransform = heroFlight.holdActiveAnimation(photoElement);
+		const geometry = readZoomGeometry(photoElement);
 		const targetTransform =
 			currentTransform.scaleX > ZOOM_ACTIVE_EPSILON
 				? IDENTITY_TRANSFORM
 				: clampTransformToBounds(
 						photoElement,
-						zoomAroundAnchor(photoElement, currentTransform, DOUBLE_TAP_ZOOM_SCALE, {
-							x: event.clientX,
-							y: event.clientY
-						})
+						zoomAroundAnchor(
+							photoElement,
+							currentTransform,
+							DOUBLE_TAP_ZOOM_SCALE,
+							{ x: event.clientX, y: event.clientY },
+							{ x: event.clientX, y: event.clientY },
+							geometry
+						),
+						0,
+						geometry
 					);
 
 		heroFlight.settlePhotoTransform(photoElement, targetTransform);
@@ -136,9 +147,12 @@ export function createPointerGestureHandler(
 		const firstPoint = activePointers.get(firstId)!;
 		const secondPoint = activePointers.get(secondId)!;
 		const initialTransform = heroFlight.holdActiveAnimation(photoElement);
+		const geometry = readZoomGeometry(photoElement);
+		photoElement.style.willChange = 'transform';
 
 		activePinch = {
 			photoElement,
+			geometry,
 			pointerIds: [firstId, secondId],
 			initialDistancePx: Math.hypot(secondPoint.x - firstPoint.x, secondPoint.y - firstPoint.y) || 1,
 			initialMidpoint: midpoint(firstPoint, secondPoint),
@@ -172,7 +186,8 @@ export function createPointerGestureHandler(
 			activePinch.initialTransform,
 			nextScale,
 			activePinch.initialMidpoint,
-			currentMidpoint
+			currentMidpoint,
+			activePinch.geometry
 		);
 		activePinch.velocityTracker.add(event.timeStamp, currentMidpoint.x, currentMidpoint.y);
 		activePinch.photoElement.style.transform = toTransformCss(activePinch.currentTransform);
@@ -252,8 +267,11 @@ export function createPointerGestureHandler(
 					return;
 				}
 				const initialTransform = heroFlight.holdActiveAnimation(photoElement);
+				const geometry = readZoomGeometry(photoElement);
+				photoElement.style.willChange = 'transform';
 				activeDrag.panState = {
 					photoElement,
+					geometry,
 					initialTransform,
 					currentTransform: initialTransform
 				};
@@ -270,7 +288,7 @@ export function createPointerGestureHandler(
 				rubberBandPagePosition(rawPagePosition, activeDrag.startPage, options.getLastPageIndex())
 			);
 		} else if (activeDrag.mode === 'zoomed-pan' && activeDrag.panState) {
-			const { photoElement, initialTransform } = activeDrag.panState;
+			const { photoElement, geometry, initialTransform } = activeDrag.panState;
 			const nextTransform = clampTransformToBounds(
 				photoElement,
 				{
@@ -278,7 +296,8 @@ export function createPointerGestureHandler(
 					x: initialTransform.x + deltaX,
 					y: initialTransform.y + deltaY
 				},
-				activeDrag.slidePitchPx
+				activeDrag.slidePitchPx,
+				geometry
 			);
 			activeDrag.panState.currentTransform = nextTransform;
 			photoElement.style.transform = toTransformCss(nextTransform);
@@ -332,7 +351,8 @@ export function createPointerGestureHandler(
 			const settledTarget = computeZoomedReleaseTarget(
 				finishedDrag.panState.photoElement,
 				finishedDrag.panState.currentTransform,
-				releaseVelocity
+				releaseVelocity,
+				finishedDrag.panState.geometry
 			);
 			heroFlight.settlePhotoTransform(
 				finishedDrag.panState.photoElement,

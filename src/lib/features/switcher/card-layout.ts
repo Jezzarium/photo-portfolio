@@ -26,15 +26,44 @@ export interface CardPose {
 	blur: number;
 	zIndex: number;
 	mediaParallaxX: number;
+	mediaScale: number;
+}
+
+/** Cached DOM style state for a switcher card so unchanged properties are never rewritten. */
+export interface CardStyleCache {
+	visible?: boolean;
+	zIndex?: number;
+	hasFilter?: boolean;
+	focus?: number;
+	shadowOpacity?: string;
+}
+
+/** Cached DOM style state for a portfolio's sliding metadata block. */
+export interface DetailsStyleCache {
+	visible?: boolean;
+}
+
+/** Cached child elements of a switcher card queried once on mount. */
+export interface CardElementRefs {
+	card: HTMLElement;
+	media: HTMLElement | null;
+	frame: HTMLElement | null;
+	shadow: HTMLElement | null;
+	veil: HTMLElement | null;
+	stackSlot1: HTMLElement | null;
+	stackSlot2: HTMLElement | null;
+	leftSheet: HTMLElement | null;
+	rightSheet: HTMLElement | null;
 }
 
 /** Initial inline style values applied during SSR before the JS controller measures the stage. */
 export interface InitialCardStyle {
 	transform: string;
-	opacity: number;
+	veilOpacity: number;
+	shadowOpacity: number;
+	visibility: 'visible' | 'hidden';
 	filter: string | undefined;
 	zIndex: number;
-	focus: number;
 }
 
 /** Computed horizontal slide pose for a portfolio's attached title & tagline block. */
@@ -94,8 +123,8 @@ export const CARD_FALLOFF = {
 	baseZIndex: 100,
 	zIndexStep: 20,
 	/** Maximum offset (in card slots) that drives inner image horizontal parallax. */
-	maxParallaxCards: 1.4,
-	/** Slight overscale on `.card-media` so horizontal parallax never exposes frame edges. */
+	maxParallaxCards: 1.1,
+	/** Minimum overscale on `.card-media` so horizontal parallax never exposes frame edges. */
 	mediaZoomScale: 1.1,
 	/** Overscroll damping past the first or last card during drag/wheel scrubbing. */
 	edgeResistanceFactor: 0.28
@@ -103,11 +132,11 @@ export const CARD_FALLOFF = {
 
 /** Default initial SSR pose constants matching the resting `Switcher stage feel` values. */
 const INITIAL_CARD_STEP_PX = 422;
-const INITIAL_SIDE_DEPTH_PX = 150;
-const INITIAL_SIDE_TILT_DEG = 9;
-const INITIAL_SIDE_SCALE = 0.78;
+const INITIAL_SIDE_DEPTH_PX = 0;
+const INITIAL_SIDE_TILT_DEG = 0;
+const INITIAL_SIDE_SCALE = 0.72;
 const INITIAL_SIDE_OPACITY = 0.54;
-const INITIAL_SIDE_BLUR_PX = 5.5;
+const INITIAL_SIDE_BLUR_PX = 0;
 
 /**
  * Applies soft rubber-band resistance when scrubbing past the first (`0`) or last (`cardCount - 1`)
@@ -155,7 +184,8 @@ export function computeCardPose(
 			opacity: 0,
 			blur: 0,
 			zIndex: Math.round(CARD_FALLOFF.baseZIndex - distanceFromCenter * CARD_FALLOFF.zIndexStep),
-			mediaParallaxX: 0
+			mediaParallaxX: 0,
+			mediaScale: CARD_FALLOFF.mediaZoomScale
 		};
 	}
 
@@ -178,9 +208,20 @@ export function computeCardPose(
 	const blur =
 		feel.sideBlur * primaryProgress + clampedOuter * feel.sideBlur * CARD_FALLOFF.outerBlurFactor;
 	const zIndex = Math.round(CARD_FALLOFF.baseZIndex - distanceFromCenter * CARD_FALLOFF.zIndexStep);
-	const mediaParallaxX =
+	// Guarantee `.card-media` overscale always covers maximum horizontal parallax travel + 2px
+	// subpixel margin at any card width so frame edges can never show through.
+	const maxParallaxTravelPx = CARD_FALLOFF.maxParallaxCards * Math.abs(feel.parallax);
+	const mediaScale = Math.max(
+		CARD_FALLOFF.mediaZoomScale,
+		cardWidth > 0 ? 1 + (2 * (maxParallaxTravelPx + 2)) / cardWidth : CARD_FALLOFF.mediaZoomScale
+	);
+	const maxSafeParallaxX = Math.max(0, (cardWidth * (mediaScale - 1)) / 2 - 1);
+	const mediaParallaxX = clamp(
 		clamp(offsetFromCenter, -CARD_FALLOFF.maxParallaxCards, CARD_FALLOFF.maxParallaxCards) *
-		-feel.parallax;
+			-feel.parallax,
+		-maxSafeParallaxX,
+		maxSafeParallaxX
+	);
 
 	return {
 		visible: true,
@@ -192,50 +233,132 @@ export function computeCardPose(
 		opacity,
 		blur,
 		zIndex,
-		mediaParallaxX
+		mediaParallaxX,
+		mediaScale
 	};
 }
 
-/** Applies a computed `CardPose` directly to the card element and its `.card-media` container. */
+/** Minimum focus change required before rewriting stacked-sheet transforms. */
+const STACK_FOCUS_EPSILON = 0.002;
+
+/**
+ * Applies a computed `CardPose` directly to the card element and its children with dirty-checking.
+ *
+ * Keeps `.card` at `opacity: 1` and fades side cards into `--bg` via a leaf `.card-veil` overlay
+ * plus leaf `.card-shadow` / `.stack-slot` opacities. This produces the exact same alpha blend
+ * over `--bg` without forcing Chromium/WebKit to allocate an offscreen group RenderPass per card.
+ */
 export function applyCardPose(
-	cardEl: HTMLElement,
-	mediaEl: HTMLElement | null,
-	pose: CardPose
+	refs: CardElementRefs,
+	pose: CardPose,
+	cache: CardStyleCache
 ): void {
+	const { card: cardEl, media: mediaEl, shadow, veil, stackSlot1, stackSlot2 } = refs;
+
 	if (!pose.visible) {
-		cardEl.style.opacity = '0';
-		cardEl.style.visibility = 'hidden';
-		cardEl.style.pointerEvents = 'none';
-		cardEl.style.setProperty('--card-focus', '0');
+		if (cache.visible !== false) {
+			cardEl.style.visibility = 'hidden';
+			cardEl.style.pointerEvents = 'none';
+			cardEl.style.willChange = '';
+			if (mediaEl) mediaEl.style.willChange = '';
+			if (stackSlot1) stackSlot1.style.willChange = '';
+			if (stackSlot2) stackSlot2.style.willChange = '';
+			if (cache.hasFilter) {
+				cardEl.style.filter = '';
+				cache.hasFilter = false;
+			}
+			cache.visible = false;
+		}
 		return;
 	}
 
-	cardEl.style.visibility = 'visible';
-	cardEl.style.pointerEvents = '';
-	cardEl.style.transform = `translate3d(${pose.translateX.toFixed(2)}px, 0px, ${pose.translateZ.toFixed(2)}px) rotateY(${pose.rotateY.toFixed(2)}deg) scale(${pose.scale.toFixed(4)})`;
-	cardEl.style.opacity = pose.opacity.toFixed(3);
-	cardEl.style.filter =
-		pose.blur < CARD_FALLOFF.blurClearThreshold ? '' : `blur(${pose.blur.toFixed(2)}px)`;
-	cardEl.style.zIndex = String(pose.zIndex);
-	cardEl.style.setProperty('--card-focus', pose.focus.toFixed(3));
+	if (cache.visible !== true) {
+		cardEl.style.visibility = 'visible';
+		cardEl.style.pointerEvents = '';
+		cardEl.style.opacity = '';
+		cardEl.style.willChange = 'transform';
+		if (mediaEl) mediaEl.style.willChange = 'transform';
+		if (stackSlot1) stackSlot1.style.willChange = 'transform, opacity';
+		if (stackSlot2) stackSlot2.style.willChange = 'transform, opacity';
+		cache.visible = true;
+	}
+
+	const has3d = Math.abs(pose.rotateY) >= 0.01 || Math.abs(pose.translateZ) >= 0.01;
+	cardEl.style.transform = has3d
+		? `translate3d(${pose.translateX.toFixed(2)}px, 0px, ${pose.translateZ.toFixed(2)}px) rotateY(${pose.rotateY.toFixed(2)}deg) scale(${pose.scale.toFixed(4)})`
+		: `translate3d(${pose.translateX.toFixed(2)}px, 0px, 0px) scale(${pose.scale.toFixed(4)})`;
+
+	const veilOpacity = (1 - pose.opacity).toFixed(3);
+	const shadowOpacity = pose.opacity.toFixed(3);
+	if (veil) veil.style.opacity = veilOpacity;
+	if (shadow && cache.shadowOpacity !== shadowOpacity) {
+		shadow.style.opacity = shadowOpacity;
+		cache.shadowOpacity = shadowOpacity;
+	}
+
+	const needsFilter = pose.blur >= CARD_FALLOFF.blurClearThreshold;
+	if (needsFilter) {
+		cardEl.style.filter = `blur(${pose.blur.toFixed(2)}px)`;
+		cache.hasFilter = true;
+	} else if (cache.hasFilter) {
+		cardEl.style.filter = '';
+		cache.hasFilter = false;
+	}
+
+	if (cache.zIndex !== pose.zIndex) {
+		cardEl.style.zIndex = String(pose.zIndex);
+		cache.zIndex = pose.zIndex;
+	}
+
+	// Update stacked print fan & leaf opacity directly on the two slot nodes instead of an
+	// inherited CSS variable, avoiding full-subtree style invalidation on every animation frame.
+	if (cache.focus === undefined || Math.abs(pose.focus - cache.focus) >= STACK_FOCUS_EPSILON) {
+		cache.focus = pose.focus;
+		const f = pose.focus;
+		if (stackSlot1) {
+			stackSlot1.style.transform = `translate3d(${(-5 - f * 10).toFixed(2)}px, ${(-2 - f * 3).toFixed(2)}px, 0px) rotate(${(-1.4 - f * 2.2).toFixed(2)}deg) scale(${(0.935 + f * 0.01).toFixed(4)})`;
+		}
+		if (stackSlot2) {
+			stackSlot2.style.transform = `translate3d(${(6 + f * 11).toFixed(2)}px, ${(-1 - f * 2).toFixed(2)}px, 0px) rotate(${(1.6 + f * 2.4).toFixed(2)}deg) scale(${(0.915 + f * 0.01).toFixed(4)})`;
+		}
+	}
+
+	const stack1Opacity = (pose.opacity * (0.55 + pose.focus * 0.45)).toFixed(3);
+	const stack2Opacity = (pose.opacity * (0.42 + pose.focus * 0.52)).toFixed(3);
+	if (stackSlot1) stackSlot1.style.opacity = stack1Opacity;
+	if (stackSlot2) stackSlot2.style.opacity = stack2Opacity;
 
 	if (mediaEl) {
-		mediaEl.style.transform = `translate3d(${pose.mediaParallaxX.toFixed(2)}px, 0px, 0px) scale(${CARD_FALLOFF.mediaZoomScale})`;
+		mediaEl.style.transform = `translate3d(${pose.mediaParallaxX.toFixed(2)}px, 0px, 0px) scale(${pose.mediaScale.toFixed(4)})`;
 	}
 }
 
 /** Clears all inline desktop carousel styles so responsive vertical feed CSS takes over cleanly. */
-export function clearCardPose(cardEl: HTMLElement, mediaEl: HTMLElement | null): void {
+export function clearCardPose(refs: CardElementRefs): void {
+	const { card: cardEl, media: mediaEl, shadow, veil, stackSlot1, stackSlot2 } = refs;
 	cardEl.style.visibility = '';
 	cardEl.style.pointerEvents = '';
 	cardEl.style.transform = '';
 	cardEl.style.opacity = '';
 	cardEl.style.filter = '';
 	cardEl.style.zIndex = '';
-	cardEl.style.removeProperty('--card-focus');
+	cardEl.style.willChange = '';
 
 	if (mediaEl) {
 		mediaEl.style.transform = '';
+		mediaEl.style.willChange = '';
+	}
+	if (shadow) shadow.style.opacity = '';
+	if (veil) veil.style.opacity = '';
+	if (stackSlot1) {
+		stackSlot1.style.transform = '';
+		stackSlot1.style.opacity = '';
+		stackSlot1.style.willChange = '';
+	}
+	if (stackSlot2) {
+		stackSlot2.style.transform = '';
+		stackSlot2.style.opacity = '';
+		stackSlot2.style.willChange = '';
 	}
 }
 
@@ -247,15 +370,23 @@ export function computeInitialCardStyle(index: number, initialIndex: number): In
 	const offset = index - initialIndex;
 	const distance = Math.abs(offset);
 	const isCentered = offset === 0;
+	const opacity = isCentered ? 1 : distance === 1 ? INITIAL_SIDE_OPACITY : 0;
+	const has3d = INITIAL_SIDE_DEPTH_PX !== 0 || INITIAL_SIDE_TILT_DEG !== 0;
 
 	return {
 		transform: isCentered
 			? 'translate3d(0px, 0px, 0px) scale(1)'
-			: `translate3d(${offset * INITIAL_CARD_STEP_PX}px, 0px, -${INITIAL_SIDE_DEPTH_PX}px) rotateY(${offset > 0 ? -INITIAL_SIDE_TILT_DEG : INITIAL_SIDE_TILT_DEG}deg) scale(${INITIAL_SIDE_SCALE})`,
-		opacity: isCentered ? 1 : distance === 1 ? INITIAL_SIDE_OPACITY : 0,
-		filter: isCentered ? undefined : `blur(${INITIAL_SIDE_BLUR_PX}px)`,
-		zIndex: CARD_FALLOFF.baseZIndex - distance * CARD_FALLOFF.zIndexStep,
-		focus: isCentered ? 1 : 0
+			: has3d
+				? `translate3d(${offset * INITIAL_CARD_STEP_PX}px, 0px, -${INITIAL_SIDE_DEPTH_PX}px) rotateY(${offset > 0 ? -INITIAL_SIDE_TILT_DEG : INITIAL_SIDE_TILT_DEG}deg) scale(${INITIAL_SIDE_SCALE})`
+				: `translate3d(${offset * INITIAL_CARD_STEP_PX}px, 0px, 0px) scale(${INITIAL_SIDE_SCALE})`,
+		veilOpacity: 1 - opacity,
+		shadowOpacity: opacity,
+		visibility: distance <= 1 ? 'visible' : 'hidden',
+		filter:
+			isCentered || INITIAL_SIDE_BLUR_PX < CARD_FALLOFF.blurClearThreshold
+				? undefined
+				: `blur(${INITIAL_SIDE_BLUR_PX}px)`,
+		zIndex: CARD_FALLOFF.baseZIndex - distance * CARD_FALLOFF.zIndexStep
 	};
 }
 
@@ -287,17 +418,29 @@ export function computeDetailsPose(
 	};
 }
 
-/** Applies a computed `DetailsPose` directly to a `.switcher-details` element without reflow. */
-export function applyDetailsPose(detailsEl: HTMLElement, pose: DetailsPose): void {
+/** Applies a computed `DetailsPose` directly to a `.switcher-details` element with dirty-checking. */
+export function applyDetailsPose(
+	detailsEl: HTMLElement,
+	pose: DetailsPose,
+	cache: DetailsStyleCache
+): void {
 	if (!pose.visible) {
-		detailsEl.style.opacity = '0';
-		detailsEl.style.visibility = 'hidden';
-		detailsEl.style.pointerEvents = 'none';
+		if (cache.visible !== false) {
+			detailsEl.style.opacity = '0';
+			detailsEl.style.visibility = 'hidden';
+			detailsEl.style.pointerEvents = 'none';
+			detailsEl.style.willChange = '';
+			cache.visible = false;
+		}
 		return;
 	}
 
-	detailsEl.style.visibility = 'visible';
-	detailsEl.style.pointerEvents = '';
+	if (cache.visible !== true) {
+		detailsEl.style.visibility = 'visible';
+		detailsEl.style.pointerEvents = '';
+		detailsEl.style.willChange = 'transform, opacity';
+		cache.visible = true;
+	}
 	detailsEl.style.transform = `translate3d(${pose.translateX.toFixed(2)}px, 0px, 0px)`;
 	detailsEl.style.opacity = pose.opacity.toFixed(3);
 }

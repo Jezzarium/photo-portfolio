@@ -190,6 +190,7 @@ export class SpringValue {
 	#stiffness: number;
 	#dampingCoeff: number;
 	#onChange: (value: number) => void;
+	#onRest?: (value: number) => void;
 	#frameId = 0;
 	#lastFrameMs = 0;
 
@@ -197,7 +198,8 @@ export class SpringValue {
 		initialValue: number,
 		responseSeconds: number,
 		dampingFraction: number,
-		onChange: (value: number) => void
+		onChange: (value: number) => void,
+		onRest?: (value: number) => void
 	) {
 		// Convert SwiftUI-style (response, dampingFraction) into unit-mass Hooke's law coefficients.
 		const angularFrequency = (2 * Math.PI) / responseSeconds;
@@ -205,6 +207,7 @@ export class SpringValue {
 		this.#stiffness = angularFrequency * angularFrequency;
 		this.#dampingCoeff = 2 * dampingFraction * angularFrequency;
 		this.#onChange = onChange;
+		this.#onRest = onRest;
 	}
 
 	get moving(): boolean {
@@ -245,6 +248,7 @@ export class SpringValue {
 			this.value += (this.velocity * frameDeltaSeconds) / substeps;
 		}
 
+		let settled = false;
 		if (
 			Math.abs(this.value - this.target) < POSITION_EPSILON &&
 			Math.abs(this.velocity) < VELOCITY_EPSILON
@@ -252,9 +256,13 @@ export class SpringValue {
 			this.value = this.target;
 			this.velocity = 0;
 			this.#frameId = 0;
+			settled = true;
 		} else {
 			this.#frameId = requestAnimationFrame(this.#tick);
 		}
 		this.#onChange(this.value);
+		if (settled) {
+			this.#onRest?.(this.value);
+		}
 	};
 }

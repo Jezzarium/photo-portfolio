@@ -233,6 +233,7 @@ export function createHeroFlightController(
 			targetTransform.scaleX > 1 ? options.getCurrentPhotoId() : undefined
 		);
 
+		photoElement.style.willChange = 'transform';
 		const animation = waapi.animate(photoElement, {
 			transform: [toTransformCss(currentTransform), toTransformCss(targetTransform)],
 			ease: createDirectedHeroSpring(currentTransform, targetTransform, releaseVelocity)
@@ -241,6 +242,7 @@ export function createHeroFlightController(
 
 		animation.then(() => {
 			if (settlingAnimation === animation) settlingAnimation = undefined;
+			photoElement.style.willChange = '';
 			// Back at resting pose: hand the transform property cleanly back to CSS.
 			if (targetTransform === IDENTITY_TRANSFORM) {
 				photoElement.style.removeProperty('transform');
@@ -277,6 +279,7 @@ export function createHeroFlightController(
 
 			const generation = beginFlight(currentPhotoId);
 			const startTransform = computeTransformOntoBox(photoElement, thumbnailBox);
+			photoElement.style.willChange = 'transform';
 			const animation = waapi.animate(photoElement, {
 				transform: [toTransformCss(startTransform), 'none'],
 				ease: createSpringEase('hero')
@@ -285,6 +288,7 @@ export function createHeroFlightController(
 
 			animation.then(() => {
 				animation.revert();
+				photoElement.style.willChange = '';
 				if (openingFlight?.animation === animation) openingFlight = undefined;
 				if (generation === flightGeneration) endFlight();
 			});
@@ -364,12 +368,12 @@ export function createHeroFlightController(
 			const elementsToDisableTransition = [
 				photoElement,
 				options.getBackdropElement(),
-				options.getAsideElement(),
-				document.documentElement
+				options.getAsideElement()
 			];
 			for (const element of elementsToDisableTransition) {
 				if (element) element.style.transition = 'none';
 			}
+			if (photoElement) photoElement.style.willChange = 'transform';
 
 			return {
 				photoElement,
@@ -391,11 +395,10 @@ export function createHeroFlightController(
 				});
 			}
 
-			// Fade the backdrop (and root scrollbar gutter via `--veil`) to reveal the gallery grid.
+			// Fade the backdrop on the compositor to reveal the gallery grid underneath.
 			const backdropOpacity = `${1 - Math.min(distanceAwayPx / (stageHeightPx * PULL_BACKDROP_FADE_RATIO), 1)}`;
 			const backdropElement = options.getBackdropElement();
 			if (backdropElement) backdropElement.style.opacity = backdropOpacity;
-			document.documentElement.style.setProperty('--veil', backdropOpacity);
 
 			const asideElement = options.getAsideElement();
 			if (asideElement) {
@@ -427,7 +430,6 @@ export function createHeroFlightController(
 			if (photoElement) photoElement.style.transition = `transform ${heroSpringCss}`;
 			if (backdropElement) backdropElement.style.transition = `opacity ${heroSpringCss}`;
 			if (asideElement) asideElement.style.transition = `opacity ${heroSpringCss}`;
-			rootElement.style.transition = `background-color ${heroSpringCss}`;
 			rootElement.style.removeProperty('--veil');
 
 			for (const element of [photoElement, asideElement, backdropElement]) {
@@ -439,8 +441,9 @@ export function createHeroFlightController(
 
 			unclipTimer = setTimeout(() => {
 				endFlight();
-				// Hand transitions back to the stylesheet (e.g. backdrop color easing between photos).
-				for (const element of [photoElement, backdropElement, asideElement, rootElement]) {
+				if (photoElement) photoElement.style.willChange = '';
+				// Hand transitions back to the stylesheet.
+				for (const element of [photoElement, backdropElement, asideElement]) {
 					if (element) element.style.transition = '';
 				}
 			}, springs.hero.duration);

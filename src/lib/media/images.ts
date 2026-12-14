@@ -12,8 +12,6 @@ const CARD_FRAME_ASPECT_RATIO = 0.8;
 const CARD_MAX_COLUMN_PX = 520;
 const THUMB_ROW_MOBILE_PX = 260;
 const THUMB_ROW_DESKTOP_PX = 440;
-/** Gaussian blur radius as a fraction of the photo's longer side, matching the ~12px placeholder. */
-const PLACEHOLDER_BLUR_DIVISOR = 24;
 
 /** The widths that exist for a photo: none wider than the original, but always at least one. */
 export function widths(photo: Pick<Photo, 'width'>): number[] {
@@ -89,23 +87,18 @@ export const sizes = {
 
 	/** Partially tucked secondary print peeking behind a portfolio cover stack. */
 	stack(): string {
-		return '(max-width: 720px) 78vw, 420px';
+		return '240px';
 	}
 };
 
 /**
- * The placeholder as a CSS background: the tiny image blurred by an SVG filter. The browser
- * rasterises it once at the element's size, so the blur costs nothing per frame.
+ * The tiny placeholder image as a CSS background. Hardware bilinear upscaling softens the ~12px
+ * WebP smoothly at zero filter cost (avoiding expensive per-pixel SVG `<feGaussianBlur>` rasterization
+ * during animations and zooms).
  */
 export function blurred(photo: Photo): string | undefined {
 	if (!photo.placeholder) return undefined;
-	const blurStdDev = Math.max(photo.width, photo.height) / PLACEHOLDER_BLUR_DIVISOR;
-	const svg =
-		`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 ${photo.width} ${photo.height}' preserveAspectRatio='none'>` +
-		`<filter id='b' color-interpolation-filters='sRGB'><feGaussianBlur stdDeviation='${blurStdDev}'/>` +
-		`<feComponentTransfer><feFuncA type='discrete' tableValues='1 1'/></feComponentTransfer></filter>` +
-		`<image width='100%' height='100%' preserveAspectRatio='none' filter='url(%23b)' href='${photo.placeholder}'/></svg>`;
-	return `url("data:image/svg+xml;charset=utf-8,${svg}")`;
+	return `url("${photo.placeholder}")`;
 }
 
 const preloadCache = new Map<string, Promise<void>>();

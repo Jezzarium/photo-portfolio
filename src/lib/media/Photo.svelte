@@ -20,6 +20,7 @@
 		class: className = '',
 		style = '',
 		eager = false,
+		sweep = true,
 		preview,
 		...rest
 	}: {
@@ -29,6 +30,7 @@
 		class?: string;
 		style?: string;
 		eager?: boolean;
+		sweep?: boolean;
 		preview?: string;
 	} & Omit<HTMLImgAttributes, 'src' | 'srcset' | 'sizes' | 'class' | 'style'> = $props();
 
@@ -40,12 +42,7 @@
 	}
 </script>
 
-<span
-	class={['photo', className]}
-	{style}
-	style:background-color={photo.color}
-	style:background-image={placeholderBackground}
->
+<span class={['photo', className]} {style} style:background-color={photo.color}>
 	<img
 		{@attach markLoadedIfComplete}
 		src={fallback(trip, photo)}
@@ -59,8 +56,15 @@
 		alt={photo.title}
 		{...rest}
 	/>
-	{#if !preview}
-		<span class="sweep"></span>
+	{#if placeholderBackground}
+		<span
+			class="placeholder"
+			style:background-image={placeholderBackground}
+			aria-hidden="true"
+		></span>
+	{/if}
+	{#if !preview && sweep && eager}
+		<span class="sweep" aria-hidden="true"></span>
 	{/if}
 </span>
 
@@ -69,12 +73,11 @@
 		position: relative;
 		display: block;
 		overflow: hidden;
-		background-size: cover;
-		background-position: center;
 	}
 
 	img {
 		position: relative;
+		z-index: 1;
 		display: block;
 		width: 100%;
 		height: 100%;
@@ -82,16 +85,33 @@
 		transition: opacity 500ms ease;
 	}
 
+	.placeholder {
+		position: absolute;
+		inset: 0;
+		z-index: 0;
+		background-size: cover;
+		background-position: center;
+		pointer-events: none;
+	}
+
 	/* Without JS the image is simply shown; with JS it waits to fade in over the placeholder. */
 	:global(.js) img:not([data-loaded]) {
 		opacity: 0;
 	}
 
-	/* A soft band of light drifting across the placeholder while the image loads. Only
+	/* Drop the placeholder completely once the image finishes fading in so zooming/transforming
+	   never re-rasterises a hidden layer behind the opaque photo. */
+	img[data-loaded] ~ .placeholder {
+		display: none;
+		transition: display 500ms allow-discrete;
+	}
+
+	/* A soft band of light drifting across the placeholder while an eager image loads. Only
 	   `transform` animates, so it stays on the compositor. Staggered by the grid's --i. */
 	.sweep {
 		position: absolute;
 		inset: 0;
+		z-index: 2;
 		background: linear-gradient(
 			100deg,
 			transparent 30%,
@@ -106,7 +126,7 @@
 
 	/* Once the image is in, the sweep fades out and then goes for good (display: none stops its
 	   animation and drops its layer). Without JS there's no fade-in to wait for, so no sweep. */
-	img[data-loaded] + .sweep {
+	img[data-loaded] ~ .sweep {
 		opacity: 0;
 		display: none;
 		transition:
@@ -114,7 +134,8 @@
 			display 300ms allow-discrete;
 	}
 
-	:global(html:not(.js)) .sweep {
+	:global(html:not(.js)) .sweep,
+	:global(html:not(.js)) .placeholder {
 		display: none;
 	}
 

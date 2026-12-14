@@ -60,10 +60,32 @@
 	/** Photo id currently zoomed in; its slide requests the highest resolution image available. */
 	let zoomedPhotoId = $state<string | undefined>(undefined);
 	let isScrubbing = $state(false);
+	let isInstantStage = $state(false);
 
 	const activePhoto = $derived(trip.photos[targetPage] ?? photo);
 	const activePrev = $derived(targetPage === index ? prev : trip.photos[targetPage - 1]);
 	const activeNext = $derived(targetPage === index ? next : trip.photos[targetPage + 1]);
+
+	// Two stacked backdrop tint layers crossfade via compositor-only `opacity` instead of
+	// repainting a full-viewport `background-color` transition on the main thread every frame.
+	let tintLayerA = $state(untrack(() => activePhoto.color));
+	let tintLayerB = $state(untrack(() => activePhoto.color));
+	let tintShowB = $state(false);
+	let lastTintColor = untrack(() => activePhoto.color);
+
+	function syncBackdropTint(color: string) {
+		return () => {
+			if (color === lastTintColor) return;
+			lastTintColor = color;
+			if (tintShowB) {
+				tintLayerA = color;
+				tintShowB = false;
+			} else {
+				tintLayerB = color;
+				tintShowB = true;
+			}
+		};
+	}
 
 	const heroFlight = createHeroFlightController({
 		getStageElement: () => stageEl,
@@ -93,9 +115,14 @@
 		onTargetPageChange: (pageIndex) => {
 			targetPage = pageIndex;
 		},
-		onBeforePageChange: (pageIndex) => {
+		onBeforePageChange: () => {
 			heroFlight.clipStageIfOpening();
 			if (zoomedPhotoId) heroFlight.unzoomPhoto();
+		},
+		onInstantStageChange: (instant) => {
+			isInstantStage = instant;
+		},
+		onSettle: (pageIndex) => {
 			revealThumbnailInGrid(trip.photos[pageIndex].id, pinViewerToScroll);
 		},
 		onSyncUrlToPage: (pageIndex) => {
@@ -252,10 +279,13 @@
 >
 	<div
 		class="backdrop"
-		style:--tint={activePhoto.color}
 		{@attach attachBackdrop}
+		{@attach syncBackdropTint(activePhoto.color)}
 		{@attach syncRootTint(activePhoto.color)}
-	></div>
+	>
+		<div class={['backdrop-tint', { hidden: tintShowB }]} style:--tint={tintLayerA}></div>
+		<div class={['backdrop-tint', { hidden: !tintShowB }]} style:--tint={tintLayerB}></div>
+	</div>
 
 	<!-- Drag sideways to page and down to close, pinch or double-tap to zoom; the buttons and arrow
 	     keys cover paging and closing. -->
@@ -303,7 +333,7 @@
 		driftDirection={captionDriftDirection}
 		{pager}
 		isOpening={Boolean(openedFromGrid)}
-		{isScrubbing}
+		isScrubbing={isScrubbing || isInstantStage}
 		onScrubStart={handleScrubStart}
 		onScrubbingChange={(scrubbing) => {
 			isScrubbing = scrubbing;
@@ -331,14 +361,24 @@
 	}
 
 	/* Its own layer so swiping down (which sets its opacity) can fade it to reveal the grid
-	   underneath. Changing photos shifts its colour (a crossfade would let the grid show through).
-	   It reaches under Safari's see-through toolbars, so they show it too. */
+	   underneath. Two tint overlays crossfade via compositor-only `opacity` when changing photos
+	   so nothing repaints the viewport on the main thread during horizontal paging. */
 	.backdrop {
 		position: absolute;
-		inset: -50vh 0;
+		inset: -120px 0;
 		z-index: -1;
-		background: color-mix(in oklab, var(--tint) 14%, var(--bg));
-		transition: background-color 300ms ease;
+		background-color: var(--bg);
+	}
+
+	.backdrop-tint {
+		position: absolute;
+		inset: 0;
+		background-color: color-mix(in oklab, var(--tint) 14%, var(--bg));
+		transition: opacity 280ms ease;
+	}
+
+	.backdrop-tint.hidden {
+		opacity: 0;
 	}
 
 	/* Opened from the grid: the backdrop fades in around the photo flying in. In CSS

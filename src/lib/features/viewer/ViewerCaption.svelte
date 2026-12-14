@@ -44,9 +44,21 @@
 		asideEl?: HTMLElement;
 	} = $props();
 
+	/** Breakpoint matching the CSS mobile layout where the filmstrip scrubber is shown. */
+	const MOBILE_SCRUBBER_MEDIA_QUERY = '(max-width: 899px)';
+
+	let showMobileScrubber = $state(false);
+
 	function attachAside(element: HTMLElement) {
 		asideEl = element;
+		const query = window.matchMedia(MOBILE_SCRUBBER_MEDIA_QUERY);
+		const sync = () => {
+			showMobileScrubber = query.matches;
+		};
+		sync();
+		query.addEventListener('change', sync);
 		return () => {
+			query.removeEventListener('change', sync);
 			asideEl = undefined;
 		};
 	}
@@ -70,8 +82,8 @@
 		{/key}
 	</div>
 
-	{#if totalCount > 1}
-		<div class="mobile-scrubber">
+	{#if totalCount > 1 && showMobileScrubber}
+		<div class="mobile-scrubber" style:--scrubber-tint={photo.color}>
 			<PhotoScrubber
 				{trip}
 				activeIndex={index}

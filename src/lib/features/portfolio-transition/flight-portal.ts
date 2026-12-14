@@ -34,7 +34,7 @@ export interface PendingFlight extends PortalElements {
 
 const PORTAL_SHADOW_Z_INDEX = '14';
 const PORTAL_LAYER_Z_INDEX = '15';
-const PORTAL_SHADOW_CSS = '0 24px 54px -22px rgb(0 0 0 / 0.30)';
+const PORTAL_SHADOW_CSS = '0 16px 32px -18px rgb(0 0 0 / 0.24)';
 const SCRIM_GRADIENT =
 	'linear-gradient(to bottom, rgb(0 0 0 / 0.04) 0%, rgb(0 0 0 / 0.14) 48%, rgb(0 0 0 / 0.58) 100%)';
 
@@ -78,6 +78,12 @@ export function getPendingOpenSrc(slug: string): string | undefined {
 
 export function getPendingCloseSlug(): string | undefined {
 	return pendingFlight?.direction === 'close' ? pendingFlight.slug : undefined;
+}
+
+export function getPendingCloseSrc(slug: string): string | undefined {
+	return pendingFlight?.direction === 'close' && pendingFlight.slug === slug
+		? pendingFlight.src
+		: undefined;
 }
 
 /** Registers a callback invoked by `clearPendingFlight()` to cancel any in-progress flight tween. */
@@ -131,17 +137,33 @@ export function offsetImageFrame(frame: ImageFrame, dx: number, dy: number): Ima
 
 /**
  * Measures an `<img>` element's viewport box and resolves its `object-fit: cover` rendered frame.
+ * Falls back to `fallbackAspectRatio` or the element's HTML `width`/`height` attributes when the
+ * freshly mounted image has not yet decoded (`naturalWidth === 0`).
  */
-export function readImageFrame(imageEl: HTMLImageElement, fallbackBox: FlightRect): ImageFrame {
+export function readImageFrame(
+	imageEl: HTMLImageElement,
+	fallbackBox: FlightRect,
+	fallbackAspectRatio?: number
+): ImageFrame {
 	const rect = imageEl.getBoundingClientRect();
 	const boxWidth = rect.width > 0 ? rect.width : fallbackBox.width;
 	const boxHeight = rect.height > 0 ? rect.height : fallbackBox.height;
 	const left = rect.width > 0 ? rect.left : fallbackBox.left;
 	const top = rect.height > 0 ? rect.top : fallbackBox.top;
-	const aspectRatio =
-		imageEl.naturalWidth > 0 && imageEl.naturalHeight > 0
-			? imageEl.naturalWidth / imageEl.naturalHeight
-			: boxWidth / Math.max(1, boxHeight);
+
+	let aspectRatio: number;
+	if (imageEl.naturalWidth > 0 && imageEl.naturalHeight > 0) {
+		aspectRatio = imageEl.naturalWidth / imageEl.naturalHeight;
+	} else if (fallbackAspectRatio && fallbackAspectRatio > 0) {
+		aspectRatio = fallbackAspectRatio;
+	} else {
+		const attrWidth = Number(imageEl.getAttribute('width'));
+		const attrHeight = Number(imageEl.getAttribute('height'));
+		aspectRatio =
+			attrWidth > 0 && attrHeight > 0
+				? attrWidth / attrHeight
+				: boxWidth / Math.max(1, boxHeight);
+	}
 	const cover = computeCoverSize(boxWidth, boxHeight, aspectRatio);
 
 	return {
@@ -194,14 +216,13 @@ export function createPortal(
 		overflow: 'hidden',
 		pointerEvents: 'none',
 		backgroundColor: color,
-		contain: 'layout style paint',
-		willChange: 'clip-path'
+		contain: 'layout style paint'
 	});
 
 	const image = document.createElement('img');
 	image.src = src;
 	image.alt = '';
-	image.decoding = 'sync';
+	image.decoding = 'async';
 	const translateX = fromImage.centerX - fromRect.left - fromImage.width / 2;
 	const translateY = fromImage.centerY - fromRect.top - fromImage.height / 2;
 	Object.assign(image.style, {

@@ -10,7 +10,10 @@ import {
 	computeCardPose,
 	computeDetailsPose,
 	rubberBandStripPosition,
+	type CardElementRefs,
 	type CardPose,
+	type CardStyleCache,
+	type DetailsStyleCache,
 	type StageFeel
 } from './card-layout.ts';
 
@@ -78,17 +81,34 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 	if (!isEditorReady()) await ensureEditor();
 
 	const { root, cards, detailsSlotEl, detailItems, onActiveChange, onPositionChange } = options;
+	const trackEl = root.querySelector<HTMLElement>('.track');
 	const cardCount = cards.length;
-	const cardMediaEls = cards.map((card) => card.querySelector<HTMLElement>('.card-media'));
+	const cardRefs: CardElementRefs[] = cards.map((card) => ({
+		card,
+		media: card.querySelector<HTMLElement>('.card-media'),
+		frame: card.querySelector<HTMLElement>('.card-frame'),
+		shadow: card.querySelector<HTMLElement>('.card-shadow'),
+		veil: card.querySelector<HTMLElement>('.card-veil'),
+		stackSlot1: card.querySelector<HTMLElement>('.stack-slot-1'),
+		stackSlot2: card.querySelector<HTMLElement>('.stack-slot-2'),
+		leftSheet: card.querySelector<HTMLElement>('.stack-slot-1 .stack-sheet'),
+		rightSheet: card.querySelector<HTMLElement>('.stack-slot-2 .stack-sheet')
+	}));
+	const cardRefsByEl = new Map<HTMLElement, CardElementRefs>(
+		cardRefs.map((refs) => [refs.card, refs])
+	);
+	const cardCaches: CardStyleCache[] = cards.map(() => ({}));
+	const detailCaches: DetailsStyleCache[] = detailItems.map(() => ({}));
 
 	// Tunable stage depth & focus parameters exposed directly in the Anime.js Editor.
-	let sideScale = 0.78;
-	let sideBlur = 5.5;
+	let sideScale = 0.72;
+	let sideBlur = 0;
 	let sideOpacity = 0.54;
-	let sideDepth = 150;
-	let sideTilt = 9;
-	let parallax = 42;
+	let sideDepth = 0;
+	let sideTilt = 0;
+	let parallax = 18;
 	let spacing = 0.96;
+	let hasPerspective = false;
 
 	let cardWidth = DEFAULT_CARD_WIDTH_PX;
 	let currentPosition = clamp(options.initialIndex, 0, Math.max(0, cardCount - 1));
@@ -135,17 +155,23 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 			spacing
 		};
 
+		const needsPerspective = Math.abs(sideDepth) >= 0.01 || Math.abs(sideTilt) >= 0.01;
+		if (trackEl && needsPerspective !== hasPerspective) {
+			hasPerspective = needsPerspective;
+			trackEl.style.perspective = needsPerspective ? '1400px' : '';
+		}
+
 		const nearestIndex = clampIndex(Math.round(currentPosition));
 
 		for (let index = 0; index < cardCount; index++) {
 			const offset = index - currentPosition;
 			const pose = computeCardPose(offset, cardWidth, feel);
 			cardPoses[index] = pose;
-			applyCardPose(cards[index], cardMediaEls[index], pose);
+			applyCardPose(cardRefs[index], pose, cardCaches[index]);
 
 			const detailEl = detailItems[index];
 			if (detailEl) {
-				applyDetailsPose(detailEl, computeDetailsPose(offset, cardWidth, feel));
+				applyDetailsPose(detailEl, computeDetailsPose(offset, cardWidth, feel), detailCaches[index]);
 			}
 		}
 
@@ -214,12 +240,12 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 
 	const feelSetter = utils.set(stageFeel, {
 		id: 'Switcher stage feel',
-		sideScale: 0.78,
-		sideBlur: 5.5,
+		sideScale: 0.72,
+		sideBlur: 0,
 		sideOpacity: 0.54,
-		sideDepth: 150,
-		sideTilt: 9,
-		parallax: 42,
+		sideDepth: 0,
+		sideTilt: 0,
+		parallax: 18,
 		spacing: 0.96
 	});
 
@@ -243,12 +269,20 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 
 	function resetHoverCardImmediately(cardEl: HTMLElement | null): void {
 		if (!cardEl) return;
-		const frame = cardEl.querySelector<HTMLElement>('.card-frame');
-		const leftSheet = cardEl.querySelector<HTMLElement>('.stack-slot-1 .stack-sheet');
-		const rightSheet = cardEl.querySelector<HTMLElement>('.stack-slot-2 .stack-sheet');
-		if (frame) frame.style.transform = '';
-		if (leftSheet) leftSheet.style.transform = '';
-		if (rightSheet) rightSheet.style.transform = '';
+		const refs = cardRefsByEl.get(cardEl);
+		if (!refs) return;
+		if (refs.frame) {
+			refs.frame.style.transform = '';
+			refs.frame.style.willChange = '';
+		}
+		if (refs.leftSheet) {
+			refs.leftSheet.style.transform = '';
+			refs.leftSheet.style.willChange = '';
+		}
+		if (refs.rightSheet) {
+			refs.rightSheet.style.transform = '';
+			refs.rightSheet.style.willChange = '';
+		}
 	}
 
 	function glideTo(index: number, immediate = false): void {
@@ -337,24 +371,30 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 		}
 		cancelHoverAnims();
 
-		const frame = cardEl.querySelector<HTMLElement>('.card-frame');
-		const leftSheet = cardEl.querySelector<HTMLElement>('.stack-slot-1 .stack-sheet');
-		const rightSheet = cardEl.querySelector<HTMLElement>('.stack-slot-2 .stack-sheet');
+		const refs = cardRefsByEl.get(cardEl);
+		const frame = refs?.frame ?? null;
+		const leftSheet = refs?.leftSheet ?? null;
+		const rightSheet = refs?.rightSheet ?? null;
 
 		if (entering) {
 			hoveredCardEl = cardEl;
 			if (frame) {
+				frame.style.willChange = 'transform';
 				hoverAnims.push(
 					animate(frame, {
 						id: 'Focused card hover',
 						scale: 1.022,
 						y: -3,
 						duration: 380,
-						ease: cubicBezier(0.22, 1, 0.36, 1)
+						ease: cubicBezier(0.22, 1, 0.36, 1),
+						onComplete: () => {
+							frame.style.willChange = '';
+						}
 					})
 				);
 			}
 			if (leftSheet) {
+				leftSheet.style.willChange = 'transform';
 				hoverAnims.push(
 					animate(leftSheet, {
 						id: 'Stack left fan hover',
@@ -363,11 +403,15 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 						rotate: -2.4,
 						scale: 1.01,
 						duration: 420,
-						ease: cubicBezier(0.22, 1, 0.36, 1)
+						ease: cubicBezier(0.22, 1, 0.36, 1),
+						onComplete: () => {
+							leftSheet.style.willChange = '';
+						}
 					})
 				);
 			}
 			if (rightSheet) {
+				rightSheet.style.willChange = 'transform';
 				hoverAnims.push(
 					animate(rightSheet, {
 						id: 'Stack right fan hover',
@@ -376,24 +420,32 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 						rotate: 2.6,
 						scale: 1.01,
 						duration: 420,
-						ease: cubicBezier(0.22, 1, 0.36, 1)
+						ease: cubicBezier(0.22, 1, 0.36, 1),
+						onComplete: () => {
+							rightSheet.style.willChange = '';
+						}
 					})
 				);
 			}
 		} else {
 			if (hoveredCardEl === cardEl) hoveredCardEl = null;
 			if (frame) {
+				frame.style.willChange = 'transform';
 				hoverAnims.push(
 					animate(frame, {
 						id: 'Focused card rest',
 						scale: 1,
 						y: 0,
 						duration: 420,
-						ease: cubicBezier(0.22, 1, 0.36, 1)
+						ease: cubicBezier(0.22, 1, 0.36, 1),
+						onComplete: () => {
+							frame.style.willChange = '';
+						}
 					})
 				);
 			}
 			if (leftSheet) {
+				leftSheet.style.willChange = 'transform';
 				hoverAnims.push(
 					animate(leftSheet, {
 						id: 'Stack left fan rest',
@@ -402,11 +454,15 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 						rotate: 0,
 						scale: 1,
 						duration: 440,
-						ease: cubicBezier(0.22, 1, 0.36, 1)
+						ease: cubicBezier(0.22, 1, 0.36, 1),
+						onComplete: () => {
+							leftSheet.style.willChange = '';
+						}
 					})
 				);
 			}
 			if (rightSheet) {
+				rightSheet.style.willChange = 'transform';
 				hoverAnims.push(
 					animate(rightSheet, {
 						id: 'Stack right fan rest',
@@ -415,7 +471,10 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 						rotate: 0,
 						scale: 1,
 						duration: 440,
-						ease: cubicBezier(0.22, 1, 0.36, 1)
+						ease: cubicBezier(0.22, 1, 0.36, 1),
+						onComplete: () => {
+							rightSheet.style.willChange = '';
+						}
 					})
 				);
 			}
@@ -523,8 +582,9 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 			introTimeline?.revert();
 			feelSetter?.revert();
 			root.classList.remove('switcher-ready');
+			if (trackEl) trackEl.style.perspective = '';
 			for (let index = 0; index < cardCount; index++) {
-				clearCardPose(cards[index], cardMediaEls[index]);
+				clearCardPose(cardRefs[index]);
 			}
 		}
 	};

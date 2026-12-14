@@ -1,4 +1,4 @@
-import { toTransformCss } from '#lib/motion/dom-geometry.ts';
+import { toTransformCss, type ElementTransform } from '#lib/motion/dom-geometry.ts';
 import { clamp, type Point } from '#lib/motion/math.ts';
 import { VelocityTracker } from '#lib/motion/physics.ts';
 import {
@@ -11,7 +11,13 @@ import {
 	rubberBandPagePosition,
 	type ViewerPager
 } from './pager.ts';
-import { clampTransformToBounds, MAX_ZOOM_SCALE, zoomAroundAnchor } from './zoom.ts';
+import {
+	clampTransformToBounds,
+	MAX_ZOOM_SCALE,
+	readZoomGeometry,
+	zoomAroundAnchor,
+	type ZoomGeometry
+} from './zoom.ts';
 
 /** Pixel conversion factor for `WheelEvent.deltaMode === DOM_DELTA_LINE` (1). */
 const WHEEL_LINE_HEIGHT_PX = 16;
@@ -135,6 +141,45 @@ export function createWheelGestureHandler(
 
 	let activeHorizontalSwipe: ActiveHorizontalSwipe | null = null;
 	let activeVerticalToss: ActiveVerticalToss | null = null;
+	let cachedZoomSession: {
+		photoElement: HTMLElement;
+		geometry: ZoomGeometry;
+		transform: ElementTransform;
+		clearTimer?: ReturnType<typeof setTimeout>;
+	} | null = null;
+
+	function getZoomSession(photoElement: HTMLElement) {
+		if (cachedZoomSession?.photoElement === photoElement) {
+			clearTimeout(cachedZoomSession.clearTimer);
+			cachedZoomSession.clearTimer = setTimeout(() => {
+				if (cachedZoomSession) {
+					cachedZoomSession.photoElement.style.willChange = '';
+					cachedZoomSession = null;
+				}
+			}, TRACKPAD_GESTURE_IDLE_MS);
+			return cachedZoomSession;
+		}
+		if (cachedZoomSession) {
+			clearTimeout(cachedZoomSession.clearTimer);
+			cachedZoomSession.photoElement.style.willChange = '';
+		}
+		const transform = heroFlight.holdActiveAnimation(photoElement);
+		const geometry = readZoomGeometry(photoElement);
+		photoElement.style.willChange = 'transform';
+		const session = {
+			photoElement,
+			geometry,
+			transform,
+			clearTimer: setTimeout(() => {
+				if (cachedZoomSession === session) {
+					photoElement.style.willChange = '';
+					cachedZoomSession = null;
+				}
+			}, TRACKPAD_GESTURE_IDLE_MS)
+		};
+		cachedZoomSession = session;
+		return session;
+	}
 
 	function handleHorizontalPageWheel(event: WheelEvent, deltaX: number): void {
 		const deltaAbs = Math.abs(deltaX);
@@ -185,23 +230,31 @@ export function createWheelGestureHandler(
 		const photoElement = heroFlight.getCurrentPhotoElement();
 		if (!photoElement) return;
 
-		const currentTransform = heroFlight.holdActiveAnimation(photoElement);
+		const session = getZoomSession(photoElement);
 		const nextScale = clamp(
-			currentTransform.scaleX * Math.exp(-deltaY / CTRL_WHEEL_ZOOM_SENSITIVITY_DIVISOR),
+			session.transform.scaleX * Math.exp(-deltaY / CTRL_WHEEL_ZOOM_SENSITIVITY_DIVISOR),
 			1,
 			MAX_ZOOM_SCALE
 		);
 
 		if (nextScale <= 1) {
+			session.transform = { x: 0, y: 0, scaleX: 1, scaleY: 1 };
 			photoElement.style.removeProperty('transform');
 		} else {
 			const zoomedTransform = clampTransformToBounds(
 				photoElement,
-				zoomAroundAnchor(photoElement, currentTransform, nextScale, {
-					x: event.clientX,
-					y: event.clientY
-				})
+				zoomAroundAnchor(
+					photoElement,
+					session.transform,
+					nextScale,
+					{ x: event.clientX, y: event.clientY },
+					{ x: event.clientX, y: event.clientY },
+					session.geometry
+				),
+				0,
+				session.geometry
 			);
+			session.transform = zoomedTransform;
 			photoElement.style.transform = toTransformCss(zoomedTransform);
 		}
 		options.setZoomedPhotoId(nextScale > 1 ? options.getCurrentPhotoId() : undefined);
@@ -211,12 +264,18 @@ export function createWheelGestureHandler(
 		const photoElement = heroFlight.getCurrentPhotoElement();
 		if (!photoElement) return;
 
-		const currentTransform = heroFlight.holdActiveAnimation(photoElement);
-		const pannedTransform = clampTransformToBounds(photoElement, {
-			...currentTransform,
-			x: currentTransform.x - deltaX,
-			y: currentTransform.y - deltaY
-		});
+		const session = getZoomSession(photoElement);
+		const pannedTransform = clampTransformToBounds(
+			photoElement,
+			{
+				...session.transform,
+				x: session.transform.x - deltaX,
+				y: session.transform.y - deltaY
+			},
+			0,
+			session.geometry
+		);
+		session.transform = pannedTransform;
 		photoElement.style.transform = toTransformCss(pannedTransform);
 	}
 
@@ -292,6 +351,11 @@ export function createWheelGestureHandler(
 		destroy() {
 			clearTimeout(activeHorizontalSwipe?.idleTimer);
 			clearTimeout(activeVerticalToss?.idleTimer);
+			if (cachedZoomSession) {
+				clearTimeout(cachedZoomSession.clearTimer);
+				cachedZoomSession.photoElement.style.willChange = '';
+				cachedZoomSession = null;
+			}
 		}
 	};
 }

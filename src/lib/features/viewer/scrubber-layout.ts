@@ -159,26 +159,64 @@ export function formatThumbClipPath(
 	return `inset(${pose.clipY.toFixed(2)}px ${pose.clipX.toFixed(2)}px ${pose.clipY.toFixed(2)}px ${pose.clipX.toFixed(2)}px round ${pose.radius.toFixed(2)}px)`;
 }
 
-/** Applies a computed `ScrubberThumbPose` directly to the thumbnail DOM elements without layout reflow. */
+/** Cached per-thumbnail DOM style state so unchanged scrubber attributes aren't rewritten each frame. */
+export interface ScrubberThumbCache {
+	visible?: boolean;
+	clipPath?: string;
+	opacity?: string;
+	zIndex?: number;
+	ringOpacity?: string;
+}
+
+/** Applies a computed `ScrubberThumbPose` directly to the thumbnail DOM elements with dirty-checking. */
 export function applyScrubberThumbPose(
 	thumbEl: HTMLElement,
 	ringEl: HTMLElement | null,
-	pose: ScrubberThumbPose
+	pose: ScrubberThumbPose,
+	cache?: ScrubberThumbCache
 ): void {
 	if (!pose.visible) {
-		thumbEl.style.visibility = 'hidden';
-		thumbEl.style.opacity = '0';
+		if (!cache || cache.visible !== false) {
+			thumbEl.style.visibility = 'hidden';
+			thumbEl.style.opacity = '0';
+			if (cache) {
+				cache.visible = false;
+				cache.opacity = '0';
+			}
+		}
 		return;
 	}
 
-	thumbEl.style.visibility = 'visible';
+	if (!cache || cache.visible !== true) {
+		thumbEl.style.visibility = 'visible';
+		if (cache) cache.visible = true;
+	}
+
 	thumbEl.style.transform = `translate3d(${pose.translateX.toFixed(2)}px, 0px, 0px)`;
-	thumbEl.style.clipPath = formatThumbClipPath(pose);
-	thumbEl.style.opacity = pose.opacity.toFixed(3);
-	thumbEl.style.zIndex = String(pose.zIndex);
+
+	const nextClipPath = formatThumbClipPath(pose);
+	if (!cache || cache.clipPath !== nextClipPath) {
+		thumbEl.style.clipPath = nextClipPath;
+		if (cache) cache.clipPath = nextClipPath;
+	}
+
+	const nextOpacity = pose.opacity.toFixed(3);
+	if (!cache || cache.opacity !== nextOpacity) {
+		thumbEl.style.opacity = nextOpacity;
+		if (cache) cache.opacity = nextOpacity;
+	}
+
+	if (!cache || cache.zIndex !== pose.zIndex) {
+		thumbEl.style.zIndex = String(pose.zIndex);
+		if (cache) cache.zIndex = pose.zIndex;
+	}
 
 	if (ringEl) {
-		ringEl.style.opacity = pose.ringOpacity.toFixed(3);
+		const nextRingOpacity = pose.ringOpacity.toFixed(3);
+		if (!cache || cache.ringOpacity !== nextRingOpacity) {
+			ringEl.style.opacity = nextRingOpacity;
+			if (cache) cache.ringOpacity = nextRingOpacity;
+		}
 	}
 }
 

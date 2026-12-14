@@ -425,6 +425,25 @@ export function createSwitcherInput(options: SwitcherInputOptions): SwitcherInpu
 	let lastPointerTimeMs = 0;
 	let pointerVelocityCardsPerSec = 0;
 	let suppressClickUntilMs = 0;
+	let cachedStepPixels = DEFAULT_CARD_WIDTH_PX * STEP_WIDTH_RATIO;
+	let pendingScrubPosition: number | null = null;
+	let scrubRafId = 0;
+
+	function cancelPendingScrub(): void {
+		if (scrubRafId) {
+			cancelAnimationFrame(scrubRafId);
+			scrubRafId = 0;
+		}
+		pendingScrubPosition = null;
+	}
+
+	function flushPendingScrub(): void {
+		scrubRafId = 0;
+		if (pendingScrubPosition === null) return;
+		const pos = pendingScrubPosition;
+		pendingScrubPosition = null;
+		options.getController()?.scrub(pos);
+	}
 
 	const wheelStepper = new WheelStepper({
 		onStep: (delta) => {
@@ -466,6 +485,7 @@ export function createSwitcherInput(options: SwitcherInputOptions): SwitcherInpu
 			if (dragAxisLock === 'x') {
 				wheelStepper.reset();
 				options.getStageElement()?.setPointerCapture(event.pointerId);
+				cachedStepPixels = getStepPixels();
 				dragStartX = event.clientX;
 				dragStartPosition = controller.getPosition();
 				lastPointerX = event.clientX;
@@ -480,7 +500,7 @@ export function createSwitcherInput(options: SwitcherInputOptions): SwitcherInpu
 
 		const nowMs = performance.now();
 		const elapsedMs = Math.max(MIN_POINTER_DELTA_MS, nowMs - lastPointerTimeMs);
-		const pixelsPerCard = getStepPixels();
+		const pixelsPerCard = cachedStepPixels;
 		const instantVelocity = -((event.clientX - lastPointerX) / pixelsPerCard) / (elapsedMs / 1000);
 		pointerVelocityCardsPerSec =
 			pointerVelocityCardsPerSec * POINTER_VELOCITY_SMOOTHING +
@@ -488,7 +508,10 @@ export function createSwitcherInput(options: SwitcherInputOptions): SwitcherInpu
 		lastPointerX = event.clientX;
 		lastPointerTimeMs = nowMs;
 
-		controller.scrub(dragStartPosition - deltaX / pixelsPerCard);
+		pendingScrubPosition = dragStartPosition - deltaX / pixelsPerCard;
+		if (!scrubRafId) {
+			scrubRafId = requestAnimationFrame(flushPendingScrub);
+		}
 	}
 
 	function onPointerEnd(event: PointerEvent): void {
@@ -500,8 +523,17 @@ export function createSwitcherInput(options: SwitcherInputOptions): SwitcherInpu
 			stageEl.releasePointerCapture(event.pointerId);
 		}
 		if (hasDraggedHorizontally) {
+			if (pendingScrubPosition !== null) {
+				const finalPos = pendingScrubPosition;
+				cancelPendingScrub();
+				options.getController()?.scrub(finalPos);
+			} else {
+				cancelPendingScrub();
+			}
 			suppressClickUntilMs = performance.now() + CLICK_SUPPRESSION_MS;
 			options.getController()?.settle(pointerVelocityCardsPerSec);
+		} else {
+			cancelPendingScrub();
 		}
 
 		options.onDraggingChange(false);
@@ -569,6 +601,7 @@ export function createSwitcherInput(options: SwitcherInputOptions): SwitcherInpu
 
 		rootEl.addEventListener('wheel', onWheel, { passive: false });
 		return () => {
+			cancelPendingScrub();
 			wheelStepper.reset();
 			rootEl.removeEventListener('wheel', onWheel);
 		};

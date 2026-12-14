@@ -4,7 +4,8 @@ import {
 	SCRUBBER_PITCH_PX,
 	applyScrubberThumbPose,
 	computeScrubberLayout,
-	findScrubberThumbAtOffset
+	findScrubberThumbAtOffset,
+	type ScrubberThumbCache
 } from './scrubber-layout.ts';
 
 /** Horizontal movement (px) before a touch/press transitions from tap to continuous filmstrip scrub. */
@@ -35,9 +36,10 @@ export interface PhotoScrubberHandlers {
 /**
  * Drives the iOS Photos–style mobile photo viewer filmstrip scrubber:
  * - Syncs continuously with `ViewerPager.subscribe()` at 60/120fps with zero Svelte re-renders.
- * - Tapping any thumbnail glides straight to that photo using exact geometric hit-testing.
+ * - Tapping any thumbnail instantly switches the stage to that photo while the filmstrip glides.
  * - Dragging horizontally collapses the center pocket into a packed ribbon glued 1:1 to the thumb,
- *   scrubs across all trip photos in real time, and settles with velocity-based multi-photo flicks.
+ *   scrubs across all trip photos with instant stage cuts (no swipe slide animation), and settles
+ *   the filmstrip with velocity-based multi-photo flicks.
  */
 export function createPhotoScrubber(options: PhotoScrubberOptions): PhotoScrubberHandlers {
 	let suppressClickUntilMs = 0;
@@ -47,13 +49,14 @@ export function createPhotoScrubber(options: PhotoScrubberOptions): PhotoScrubbe
 			event.preventDefault();
 			return;
 		}
-		pager.goToPage(index);
+		pager.jumpToPage(index);
 	}
 
 	function attach(pager: ViewerPager, count: number) {
 		return (root: HTMLElement): (() => void) => {
 			const thumbEls = Array.from(root.querySelectorAll<HTMLElement>('.scrubber-thumb'));
 			const ringEls = thumbEls.map((el) => el.querySelector<HTMLElement>('.scrubber-ring'));
+			const thumbCaches: ScrubberThumbCache[] = thumbEls.map(() => ({}));
 			const tickEl = root.querySelector<HTMLElement>('.scrubber-tick');
 			const itemCount = Math.min(count, thumbEls.length);
 
@@ -64,6 +67,24 @@ export function createPhotoScrubber(options: PhotoScrubberOptions): PhotoScrubbe
 			let dragOriginPosition = 0;
 			let hasDragged = false;
 			let velocityTracker = new VelocityTracker();
+			let pendingScrubPosition: number | null = null;
+			let scrubRafId = 0;
+
+			function cancelPendingScrub(): void {
+				if (scrubRafId) {
+					cancelAnimationFrame(scrubRafId);
+					scrubRafId = 0;
+				}
+				pendingScrubPosition = null;
+			}
+
+			function flushPendingScrub(): void {
+				scrubRafId = 0;
+				if (pendingScrubPosition === null) return;
+				const nextPos = pendingScrubPosition;
+				pendingScrubPosition = null;
+				pager.scrubTo(nextPos);
+			}
 
 			function readPosition(): number {
 				return Number.isFinite(pager.position) ? pager.position : options.getInitialIndex();
@@ -77,7 +98,7 @@ export function createPhotoScrubber(options: PhotoScrubberOptions): PhotoScrubbe
 				const poses = computeScrubberLayout(itemCount, stripPosition, pocketOpen, viewportWidth);
 
 				for (let i = 0; i < itemCount; i++) {
-					applyScrubberThumbPose(thumbEls[i], ringEls[i], poses[i]);
+					applyScrubberThumbPose(thumbEls[i], ringEls[i], poses[i], thumbCaches[i]);
 				}
 
 				if (tickEl) {
@@ -123,7 +144,7 @@ export function createPhotoScrubber(options: PhotoScrubberOptions): PhotoScrubbe
 				if (!hasDragged) {
 					if (Math.abs(event.clientX - pointerDownX) < SCRUB_DRAG_THRESHOLD_PX) return;
 					hasDragged = true;
-					pager.grab();
+					pager.beginScrub();
 					options.onScrubStart?.();
 					dragOriginX = event.clientX;
 					dragOriginPosition = pager.position;
@@ -134,7 +155,10 @@ export function createPhotoScrubber(options: PhotoScrubberOptions): PhotoScrubbe
 				}
 
 				const deltaX = event.clientX - dragOriginX;
-				pager.scrubTo(dragOriginPosition - deltaX / SCRUB_DRAG_PIXELS_PER_PHOTO);
+				pendingScrubPosition = dragOriginPosition - deltaX / SCRUB_DRAG_PIXELS_PER_PHOTO;
+				if (!scrubRafId) {
+					scrubRafId = requestAnimationFrame(flushPendingScrub);
+				}
 			}
 
 			function onPointerEnd(event: PointerEvent): void {
@@ -148,6 +172,13 @@ export function createPhotoScrubber(options: PhotoScrubberOptions): PhotoScrubbe
 				suppressClickUntilMs = performance.now() + CLICK_SUPPRESSION_MS;
 
 				if (hasDragged) {
+					if (pendingScrubPosition !== null) {
+						const finalPos = pendingScrubPosition;
+						cancelPendingScrub();
+						pager.scrubTo(finalPos);
+					} else {
+						cancelPendingScrub();
+					}
 					const velocityPagesPerSec =
 						event.type === 'pointercancel'
 							? 0
@@ -167,7 +198,7 @@ export function createPhotoScrubber(options: PhotoScrubberOptions): PhotoScrubbe
 						pocketSpring.value
 					);
 					if (hitIndex >= 0) {
-						pager.goToPage(hitIndex);
+						pager.jumpToPage(hitIndex);
 					}
 				}
 
@@ -191,6 +222,7 @@ export function createPhotoScrubber(options: PhotoScrubberOptions): PhotoScrubbe
 			render();
 
 			return () => {
+				cancelPendingScrub();
 				pocketSpring.stop();
 				resizeObserver.disconnect();
 				unsubscribePager();

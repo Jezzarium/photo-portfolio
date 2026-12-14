@@ -95,6 +95,8 @@ export interface ViewerPagerOptions {
 	onVisibleWindowChange: (startIndex: number, endIndex: number) => void;
 	onTargetPageChange: (pageIndex: number) => void;
 	onBeforePageChange: (pageIndex: number) => void;
+	onInstantStageChange?: (instant: boolean) => void;
+	onSettle?: (pageIndex: number) => void;
 	onSyncUrlToPage: (pageIndex: number) => void;
 }
 
@@ -108,8 +110,10 @@ export interface ViewerPager {
 		targetPage: number
 	): { startIndex: number; endIndex: number };
 	setPosition(pagePosition: number): void;
+	beginScrub(): void;
 	scrubTo(pagePosition: number): void;
 	releaseScrub(velocityPagesPerSec: number): void;
+	jumpToPage(pageIndex: number): void;
 	goToPage(pageIndex: number, launchVelocityPagesPerSec?: number): void;
 	releaseDrag(velocityXPxPerSec: number, slidePitchPx: number, grabHeading: number): void;
 	grab(): number;
@@ -119,12 +123,24 @@ export interface ViewerPager {
 }
 
 /**
+ * How the main stage track follows the continuous pager spring:
+ * - `continuous`: slides smoothly with the fractional spring value (stage swipes, wheel, arrows).
+ * - `scrub`: snaps instantly to the nearest integer page while the filmstrip scrubs/coasts smoothly.
+ * - `target`: locks the stage immediately onto `currentTargetPage` while only the filmstrip glides.
+ */
+type StageSyncMode = 'continuous' | 'scrub' | 'target';
+
+/**
  * Manages the horizontal spring-driven slide track, visible slide window, and URL synchronization
  * for the photo viewer. Writes `track.style.transform` directly per frame for zero-overhead motion.
  */
 export function createViewerPager(options: ViewerPagerOptions): ViewerPager {
 	let currentTargetPage = options.initialPage;
 	let lastRequestedRoutePage = options.initialPage;
+	let lastVisibleStart = options.initialPage;
+	let lastVisibleEnd = options.initialPage;
+	let stageSyncMode: StageSyncMode = 'continuous';
+	let lastRenderedStagePosition = options.initialPage;
 	const listeners = new Set<() => void>();
 
 	function notifyListeners(): void {
@@ -133,37 +149,126 @@ export function createViewerPager(options: ViewerPagerOptions): ViewerPager {
 		}
 	}
 
+	function setStageSyncMode(nextMode: StageSyncMode): void {
+		const wasInstant = stageSyncMode !== 'continuous';
+		const isInstant = nextMode !== 'continuous';
+		stageSyncMode = nextMode;
+		if (wasInstant !== isInstant) {
+			options.onInstantStageChange?.(isInstant);
+		}
+	}
+
+	function applyStagePosition(stagePosition: number): void {
+		const trackElement = options.getTrackElement();
+		if (trackElement && stagePosition !== lastRenderedStagePosition) {
+			lastRenderedStagePosition = stagePosition;
+			trackElement.style.transform = trackTransformCss(stagePosition);
+		}
+		const nextStart = Math.floor(stagePosition);
+		const nextEnd = Math.ceil(stagePosition);
+		if (nextStart !== lastVisibleStart || nextEnd !== lastVisibleEnd) {
+			lastVisibleStart = nextStart;
+			lastVisibleEnd = nextEnd;
+			options.onVisibleWindowChange(nextStart, nextEnd);
+		}
+	}
+
+	function getDisplayedStagePage(): number {
+		if (stageSyncMode === 'target') return currentTargetPage;
+		if (stageSyncMode === 'scrub') {
+			return clamp(Math.round(spring.value), 0, options.getLastPageIndex());
+		}
+		return spring.value;
+	}
+
+	function commitSettledPage(): void {
+		options.onSettle?.(currentTargetPage);
+		if (currentTargetPage !== lastRequestedRoutePage) {
+			lastRequestedRoutePage = currentTargetPage;
+			options.onSyncUrlToPage(currentTargetPage);
+		}
+	}
+
 	const spring = new SpringValue(
 		options.initialPage,
 		PAGER_SPRING_RESPONSE_SECONDS,
 		PAGER_SPRING_DAMPING_FRACTION,
 		(pagePosition) => {
-			const trackElement = options.getTrackElement();
-			if (trackElement) trackElement.style.transform = trackTransformCss(pagePosition);
-			options.onVisibleWindowChange(Math.floor(pagePosition), Math.ceil(pagePosition));
+			if (stageSyncMode === 'continuous') {
+				applyStagePosition(pagePosition);
+			} else if (stageSyncMode === 'scrub') {
+				const snappedPage = clamp(Math.round(pagePosition), 0, options.getLastPageIndex());
+				applyStagePosition(snappedPage);
+				if (snappedPage !== currentTargetPage) {
+					currentTargetPage = snappedPage;
+					options.onTargetPageChange(snappedPage);
+				}
+			} else {
+				applyStagePosition(currentTargetPage);
+			}
 			notifyListeners();
+		},
+		() => {
+			if (stageSyncMode !== 'continuous') {
+				setStageSyncMode('continuous');
+				applyStagePosition(spring.value);
+			}
+			commitSettledPage();
 		}
 	);
 
 	function goToPage(pageIndex: number, launchVelocityPagesPerSec?: number): void {
 		const clampedPage = clamp(pageIndex, 0, options.getLastPageIndex());
 		options.onBeforePageChange(clampedPage);
+
+		// If the stage was snapped independently of the filmstrip, align the spring to the
+		// currently visible photo so continuous swiping starts without a frame jump.
+		if (stageSyncMode !== 'continuous') {
+			const displayedPage = getDisplayedStagePage();
+			setStageSyncMode('continuous');
+			spring.set(displayedPage);
+		}
+
 		currentTargetPage = clampedPage;
 		options.onTargetPageChange(clampedPage);
 
 		if (prefersReducedMotion()) {
 			spring.set(clampedPage);
+			commitSettledPage();
 		} else {
 			if (launchVelocityPagesPerSec !== undefined) {
 				spring.velocity = launchVelocityPagesPerSec;
 			}
 			spring.to(clampedPage);
 		}
+	}
 
-		if (clampedPage !== lastRequestedRoutePage) {
-			lastRequestedRoutePage = clampedPage;
-			options.onSyncUrlToPage(clampedPage);
+	function jumpToPage(pageIndex: number): void {
+		const clampedPage = clamp(pageIndex, 0, options.getLastPageIndex());
+		options.onBeforePageChange(clampedPage);
+
+		if (clampedPage === currentTargetPage && !spring.moving && spring.value === clampedPage) {
+			return;
 		}
+
+		if (prefersReducedMotion()) {
+			setStageSyncMode('continuous');
+			if (clampedPage !== currentTargetPage) {
+				currentTargetPage = clampedPage;
+				options.onTargetPageChange(clampedPage);
+			}
+			spring.set(clampedPage);
+			commitSettledPage();
+			return;
+		}
+
+		setStageSyncMode('target');
+		if (clampedPage !== currentTargetPage) {
+			currentTargetPage = clampedPage;
+			options.onTargetPageChange(clampedPage);
+		}
+		applyStagePosition(clampedPage);
+		spring.to(clampedPage);
 	}
 
 	return {
@@ -188,19 +293,30 @@ export function createViewerPager(options: ViewerPagerOptions): ViewerPager {
 		},
 
 		setPosition(pagePosition) {
+			if (stageSyncMode !== 'continuous') {
+				setStageSyncMode('continuous');
+			}
 			spring.set(pagePosition);
+		},
+
+		beginScrub() {
+			spring.stop();
+			setStageSyncMode('scrub');
+			const snappedPage = clamp(Math.round(spring.value), 0, options.getLastPageIndex());
+			applyStagePosition(snappedPage);
+			if (snappedPage !== currentTargetPage) {
+				currentTargetPage = snappedPage;
+				options.onTargetPageChange(snappedPage);
+			}
 		},
 
 		scrubTo(rawPagePosition) {
 			const lastPageIndex = options.getLastPageIndex();
 			const boundedPosition = rubberBandScrubPosition(rawPagePosition, lastPageIndex);
-			spring.set(boundedPosition);
-
-			const nearestPage = clamp(Math.round(boundedPosition), 0, lastPageIndex);
-			if (nearestPage !== currentTargetPage) {
-				currentTargetPage = nearestPage;
-				options.onTargetPageChange(nearestPage);
+			if (stageSyncMode !== 'scrub') {
+				setStageSyncMode('scrub');
 			}
+			spring.set(boundedPosition);
 		},
 
 		releaseScrub(velocityPagesPerSec) {
@@ -217,8 +333,26 @@ export function createViewerPager(options: ViewerPagerOptions): ViewerPager {
 				-MAX_PAGER_VELOCITY_PAGES_PER_SEC,
 				MAX_PAGER_VELOCITY_PAGES_PER_SEC
 			);
-			goToPage(nextPage, launchVelocity);
+
+			options.onBeforePageChange(nextPage);
+
+			if (prefersReducedMotion()) {
+				setStageSyncMode('continuous');
+				if (nextPage !== currentTargetPage) {
+					currentTargetPage = nextPage;
+					options.onTargetPageChange(nextPage);
+				}
+				spring.set(nextPage);
+				commitSettledPage();
+				return;
+			}
+
+			setStageSyncMode('scrub');
+			spring.velocity = launchVelocity;
+			spring.to(nextPage);
 		},
+
+		jumpToPage,
 
 		goToPage,
 
@@ -239,6 +373,12 @@ export function createViewerPager(options: ViewerPagerOptions): ViewerPager {
 		},
 
 		grab() {
+			if (stageSyncMode !== 'continuous') {
+				const displayedPage = getDisplayedStagePage();
+				setStageSyncMode('continuous');
+				spring.set(displayedPage);
+				return 0;
+			}
 			const heading = spring.moving ? Math.sign(spring.target - spring.value) : 0;
 			spring.stop();
 			return heading;
@@ -260,6 +400,9 @@ export function createViewerPager(options: ViewerPagerOptions): ViewerPager {
 
 		stop() {
 			spring.stop();
+			if (stageSyncMode !== 'continuous') {
+				setStageSyncMode('continuous');
+			}
 		}
 	};
 }

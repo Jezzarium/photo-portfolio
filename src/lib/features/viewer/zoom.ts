@@ -21,6 +21,24 @@ export interface PanBounds {
 	y: [number, number];
 }
 
+/** Pre-measured slide and photo geometry cached once per gesture to avoid per-frame layout reads. */
+export interface ZoomGeometry {
+	layoutCenter: Point;
+	paddedFrame: Rect;
+	width: number;
+	height: number;
+}
+
+/** Measures a photo's layout center, dimensions, and padded slide frame in a single read pass. */
+export function readZoomGeometry(photoElement: HTMLElement): ZoomGeometry {
+	return {
+		layoutCenter: readLayoutCenter(photoElement),
+		paddedFrame: readPaddedSlideFrame(photoElement),
+		width: photoElement.offsetWidth,
+		height: photoElement.offsetHeight
+	};
+}
+
 /**
  * Returns the viewport rectangle inside a photo's slide container after subtracting its CSS padding.
  * A zoomed photo is clipped to and panned within this padded frame.
@@ -49,9 +67,15 @@ export function readPaddedSlideFrame(photoElement: HTMLElement): Rect {
  * - Along any axis where the scaled photo still fits inside the frame, it cannot pan freely;
  *   instead it glides smoothly from its resting layout position toward the frame's center as it grows.
  */
-export function computePanBounds(photoElement: HTMLElement, scale: number): PanBounds {
-	const paddedFrame = readPaddedSlideFrame(photoElement);
-	const layoutCenter = readLayoutCenter(photoElement);
+export function computePanBounds(
+	photoElement: HTMLElement,
+	scale: number,
+	geometry?: ZoomGeometry
+): PanBounds {
+	const paddedFrame = geometry ? geometry.paddedFrame : readPaddedSlideFrame(photoElement);
+	const layoutCenter = geometry ? geometry.layoutCenter : readLayoutCenter(photoElement);
+	const elementWidth = geometry ? geometry.width : photoElement.offsetWidth;
+	const elementHeight = geometry ? geometry.height : photoElement.offsetHeight;
 
 	const computeAxisBounds = (
 		offsetToFrameCenter: number,
@@ -77,12 +101,8 @@ export function computePanBounds(photoElement: HTMLElement, scale: number): PanB
 	const frameCenterY = paddedFrame.top + paddedFrame.height / 2;
 
 	return {
-		x: computeAxisBounds(frameCenterX - layoutCenter.x, photoElement.offsetWidth, paddedFrame.width),
-		y: computeAxisBounds(
-			frameCenterY - layoutCenter.y,
-			photoElement.offsetHeight,
-			paddedFrame.height
-		)
+		x: computeAxisBounds(frameCenterX - layoutCenter.x, elementWidth, paddedFrame.width),
+		y: computeAxisBounds(frameCenterY - layoutCenter.y, elementHeight, paddedFrame.height)
 	};
 }
 
@@ -93,9 +113,10 @@ export function computePanBounds(photoElement: HTMLElement, scale: number): PanB
 export function clampTransformToBounds(
 	photoElement: HTMLElement,
 	transform: ElementTransform,
-	rubberBandRangePx = 0
+	rubberBandRangePx = 0,
+	geometry?: ZoomGeometry
 ): ElementTransform {
-	const bounds = computePanBounds(photoElement, transform.scaleX);
+	const bounds = computePanBounds(photoElement, transform.scaleX, geometry);
 
 	const clampAxis = (offset: number, [minOffset, maxOffset]: [number, number]): number => {
 		if (offset < minOffset) {
@@ -131,9 +152,10 @@ export function zoomAroundAnchor(
 	currentTransform: ElementTransform,
 	targetScale: number,
 	anchorPoint: Point,
-	destinationPoint: Point = anchorPoint
+	destinationPoint: Point = anchorPoint,
+	geometry?: ZoomGeometry
 ): ElementTransform {
-	const layoutCenter = readLayoutCenter(photoElement);
+	const layoutCenter = geometry ? geometry.layoutCenter : readLayoutCenter(photoElement);
 	const scaleRatio = targetScale / currentTransform.scaleX;
 
 	return {
@@ -151,7 +173,8 @@ export function zoomAroundAnchor(
 export function computeZoomedReleaseTarget(
 	photoElement: HTMLElement,
 	currentTransform: ElementTransform,
-	releaseVelocity: Point
+	releaseVelocity: Point,
+	geometry?: ZoomGeometry
 ): ElementTransform {
 	const clampedScale = clamp(currentTransform.scaleX, 1, MAX_ZOOM_SCALE);
 	if (clampedScale < ZOOM_SETTLE_MIN_SCALE) return IDENTITY_TRANSFORM;
@@ -164,5 +187,5 @@ export function computeZoomedReleaseTarget(
 		scaleY: clampedScale
 	};
 
-	return clampTransformToBounds(photoElement, projectedTransform);
+	return clampTransformToBounds(photoElement, projectedTransform, 0, geometry);
 }

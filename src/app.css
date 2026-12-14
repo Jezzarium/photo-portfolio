@@ -86,7 +86,6 @@ html {
 html.locked {
 	overflow: hidden;
 	background-color: color-mix(in oklab, var(--tint, var(--bg)) calc(14% * var(--veil, 1)), var(--bg));
-	transition: background-color 300ms ease;
 }
 
 html.locked body {
@@ -141,9 +140,9 @@ p {
 	height: 40px;
 	border-radius: 50%;
 	color: var(--fg);
-	background: color-mix(in oklab, var(--button) 72%, transparent);
-	backdrop-filter: blur(16px) saturate(1.6);
-	-webkit-backdrop-filter: blur(16px) saturate(1.6);
+	background: color-mix(in oklab, var(--button) 78%, transparent);
+	backdrop-filter: blur(10px) saturate(1.4);
+	-webkit-backdrop-filter: blur(10px) saturate(1.4);
 	box-shadow: 0 0 0 0.5px color-mix(in oklab, var(--fg) 14%, transparent);
 	-webkit-tap-highlight-color: transparent;
 	/* Lets go with a little bounce. */

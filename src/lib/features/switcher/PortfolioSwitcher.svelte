@@ -6,6 +6,7 @@
 		clearPendingFlight,
 		finishClosePortfolio,
 		getPendingCloseSlug,
+		getPendingCloseSrc,
 		hasPendingFlight
 	} from '#lib/features/portfolio-transition/transition.ts';
 	import Photo from '#lib/media/Photo.svelte';
@@ -36,6 +37,10 @@
 	}
 
 	const initialIndex = untrack(() => resolveInitialIndex(trips));
+	const initialTripSlug = untrack(() => trips[initialIndex]?.slug);
+	const returningCoverPreview = untrack(() =>
+		initialTripSlug ? getPendingCloseSrc(initialTripSlug) : undefined
+	);
 	let activeIndex = $state(initialIndex);
 	let isDragging = $state(false);
 	let hoveredCardIndex = $state<number | null>(null);
@@ -56,6 +61,28 @@
 
 	let activeTrip = $derived(trips[activeIndex] ?? trips[0]);
 	let activeCover = $derived(activeTrip ? getCoverPhoto(activeTrip) : undefined);
+	let activeAmbient = $derived(activeCover?.color ?? 'transparent');
+
+	// Two stacked ambient-wash layers alternate on color change so transitions run via
+	// compositor-only `opacity` instead of repainting a full-viewport radial gradient per frame.
+	let ambientLayerA = $state(untrack(() => activeAmbient));
+	let ambientLayerB = $state(untrack(() => activeAmbient));
+	let ambientShowB = $state(false);
+	let lastAmbientColor = untrack(() => activeAmbient);
+
+	function syncAmbientWash(color: string) {
+		return () => {
+			if (color === lastAmbientColor) return;
+			lastAmbientColor = color;
+			if (ambientShowB) {
+				ambientLayerA = color;
+				ambientShowB = false;
+			} else {
+				ambientLayerB = color;
+				ambientShowB = true;
+			}
+		};
+	}
 
 	function registerCard(index: number) {
 		return (node: HTMLElement) => {
@@ -120,6 +147,9 @@
 			if (!stage || !detailsSlot || cards.length === 0) return;
 
 			const returning = hasPendingFlight('close');
+			// Ensure `html.home` is active before measuring `.switcher-stage` (child `{@attach}`
+			// runs before the parent layout's `syncHomeClass` when returning from `/[trip]`).
+			document.documentElement.classList.add('home');
 			const startIndex = untrack(() => activeIndex);
 			const hiddenFrame = returning
 				? cards[startIndex]?.querySelector<HTMLElement>('.card-frame')
@@ -157,6 +187,9 @@
 				}
 				handledReturn = true;
 				pendingReturnStarter = undefined;
+				// Re-measure after navigation settles so card width & media overscale match the
+				// final laid-out frame before measuring the receiving image box.
+				ctrl?.measure();
 				finishClosePortfolio({
 					rootEl: root,
 					activeCardEl: cards[startIndex],
@@ -234,10 +267,19 @@
 	class="switcher"
 	{@attach attachSwitcher(trips.length)}
 	{@attach input.attachWheel}
-	style:--ambient={activeCover?.color ?? 'transparent'}
+	{@attach syncAmbientWash(activeAmbient)}
 	aria-label="Photography portfolios"
 >
-	<div class="ambient-wash" aria-hidden="true"></div>
+	<div
+		class={['ambient-wash', { hidden: ambientShowB }]}
+		style:--ambient={ambientLayerA}
+		aria-hidden="true"
+	></div>
+	<div
+		class={['ambient-wash', { hidden: !ambientShowB }]}
+		style:--ambient={ambientLayerB}
+		aria-hidden="true"
+	></div>
 
 	<header class="switcher-header">
 		<h1>Justin Abourjaili-Bilodeau</h1>
@@ -267,10 +309,9 @@
 					data-trip={trip.slug}
 					{@attach registerCard(index)}
 					style:--init-transform={initialStyle.transform}
-					style:--init-opacity={initialStyle.opacity}
+					style:--init-visibility={initialStyle.visibility}
 					style:--init-filter={initialStyle.filter ?? 'none'}
 					style:--init-z={initialStyle.zIndex}
-					style:--card-focus={initialStyle.focus}
 				>
 					<a
 						class="card-link"
@@ -295,6 +336,7 @@
 													photo={stackPhotos[1]}
 													sizes={sizes.stack()}
 													eager={index < 2}
+													sweep={false}
 													alt=""
 												/>
 											</div>
@@ -309,6 +351,7 @@
 													photo={stackPhotos[0]}
 													sizes={sizes.stack()}
 													eager={index < 2}
+													sweep={false}
 													alt=""
 												/>
 											</div>
@@ -317,6 +360,11 @@
 								</div>
 							{/if}
 
+							<div
+								class="card-shadow"
+								style:opacity={initialStyle.shadowOpacity}
+								aria-hidden="true"
+							></div>
 							<div class="card-frame">
 								<div class="card-media">
 									{#if cover}
@@ -325,12 +373,18 @@
 											{trip}
 											photo={cover}
 											sizes={sizes.card(cover)}
-											eager={index < 3}
-											fetchpriority={index < 2 ? 'high' : undefined}
+											preview={index === initialIndex ? returningCoverPreview : undefined}
+											eager={Math.abs(index - initialIndex) <= 2}
+											fetchpriority={index === initialIndex || index < 2 ? 'high' : undefined}
 											alt={trip.name}
 										/>
 									{/if}
 								</div>
+								<div
+									class="card-veil"
+									style:opacity={initialStyle.veilOpacity}
+									aria-hidden="true"
+								></div>
 							</div>
 						</div>
 
@@ -462,7 +516,7 @@
 	}
 
 	/* Soft room-tint wash echoing the focused portfolio's dominant tone.
-	   Kept non-fixed so iOS Safari's floating bar samples body's solid --bg cleanly. */
+	   Two layers crossfade via compositor-only `opacity` (zero per-frame gradient repaints). */
 	.ambient-wash {
 		position: absolute;
 		inset: 0 calc(var(--gutter) * -1);
@@ -473,7 +527,11 @@
 			color-mix(in oklab, var(--ambient, transparent) 16%, transparent),
 			transparent 74%
 		);
-		transition: background 650ms ease;
+		transition: opacity 650ms ease;
+	}
+
+	.ambient-wash.hidden {
+		opacity: 0;
 	}
 
 	.switcher-header {
@@ -525,14 +583,29 @@
 		margin-inline: calc(var(--gutter) * -1);
 		touch-action: pan-y;
 		cursor: grab;
-		-webkit-mask-image: linear-gradient(
-			to right,
-			transparent 0%,
-			#000 5%,
-			#000 95%,
-			transparent 100%
-		);
-		mask-image: linear-gradient(to right, transparent 0%, #000 5%, #000 95%, transparent 100%);
+	}
+
+	/* Soft edge fades via static overlays instead of `mask-image`, avoiding a full-stage
+	   offscreen mask render pass on every animation frame. */
+	.switcher-stage::before,
+	.switcher-stage::after {
+		content: '';
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		width: 5%;
+		z-index: 200;
+		pointer-events: none;
+	}
+
+	.switcher-stage::before {
+		left: 0;
+		background: linear-gradient(to right, var(--bg), transparent);
+	}
+
+	.switcher-stage::after {
+		right: 0;
+		background: linear-gradient(to left, var(--bg), transparent);
 	}
 
 	.switcher-stage.dragging,
@@ -546,7 +619,6 @@
 		position: relative;
 		width: 100%;
 		height: 100%;
-		perspective: 1400px;
 		perspective-origin: 50% 50%;
 	}
 
@@ -559,7 +631,6 @@
 		margin-left: calc(var(--card-w) / -2);
 		margin-top: calc(var(--card-h) / -2);
 		transform-origin: 50% 50%;
-		will-change: transform, opacity, filter;
 	}
 
 	/* Apply SSR initial 3D poses only before the desktop controller mounts, so clearing inline
@@ -567,7 +638,7 @@
 	@media (min-width: 721px) {
 		.switcher:not(:global(.switcher-ready)) .card {
 			transform: var(--init-transform);
-			opacity: var(--init-opacity);
+			visibility: var(--init-visibility);
 			filter: var(--init-filter);
 			z-index: var(--init-z);
 		}
@@ -600,31 +671,16 @@
 		position: absolute;
 		inset: 0;
 		transform-origin: 50% 62%;
-		will-change: transform, opacity;
 	}
 
 	.stack-slot-1 {
 		z-index: 1;
-		transform: translate3d(
-				calc(-5px - var(--card-focus, 1) * 10px),
-				calc(-2px - var(--card-focus, 1) * 3px),
-				0
-			)
-			rotate(calc(-1.4deg - var(--card-focus, 1) * 2.2deg))
-			scale(calc(0.935 + var(--card-focus, 1) * 0.01));
-		opacity: calc(0.55 + var(--card-focus, 1) * 0.45);
+		transform: translate3d(-15px, -5px, 0) rotate(-3.6deg) scale(0.945);
 	}
 
 	.stack-slot-2 {
 		z-index: 0;
-		transform: translate3d(
-				calc(6px + var(--card-focus, 1) * 11px),
-				calc(-1px - var(--card-focus, 1) * 2px),
-				0
-			)
-			rotate(calc(1.6deg + var(--card-focus, 1) * 2.4deg))
-			scale(calc(0.915 + var(--card-focus, 1) * 0.01));
-		opacity: calc(0.42 + var(--card-focus, 1) * 0.52);
+		transform: translate3d(17px, -3px, 0) rotate(4deg) scale(0.925);
 	}
 
 	.stack-sheet {
@@ -632,23 +688,31 @@
 		height: 100%;
 		border-radius: 14px;
 		overflow: hidden;
-		background: color-mix(in oklab, var(--fg) 8%, var(--bg));
-		box-shadow:
-			0 16px 34px -18px rgb(0 0 0 / 0.28),
-			0 0 0 1px color-mix(in oklab, var(--bg) 62%, var(--fg) 14%);
-		will-change: transform;
+		background: color-mix(in oklab, var(--fg) 14%, var(--bg));
+		box-shadow: 0 0 0 1px color-mix(in oklab, var(--bg) 62%, var(--fg) 14%);
 	}
 
 	.stack-sheet :global(.stack-photo) {
 		width: 100%;
 		height: 100%;
-		filter: brightness(0.9) saturate(0.88);
+		opacity: 0.88;
 	}
 
 	@media (prefers-color-scheme: dark) {
 		.stack-sheet :global(.stack-photo) {
-			filter: brightness(0.74) saturate(0.84);
+			opacity: 0.72;
 		}
+	}
+
+	.card-shadow {
+		position: absolute;
+		inset: 0;
+		z-index: 1;
+		border-radius: 14px;
+		box-shadow:
+			0 22px 48px -20px rgb(0 0 0 / 0.3),
+			0 0 0 0.5px color-mix(in oklab, var(--fg) 12%, transparent);
+		pointer-events: none;
 	}
 
 	.card-frame {
@@ -659,22 +723,14 @@
 		overflow: hidden;
 		border-radius: 14px;
 		background: color-mix(in oklab, var(--fg) 8%, var(--bg));
-		box-shadow:
-			0 20px 44px -20px rgb(0 0 0 / 0.26),
-			0 0 0 0.5px color-mix(in oklab, var(--fg) 10%, transparent);
-		transition: box-shadow 350ms ease;
 	}
 
-	.card.active .card-frame {
-		box-shadow:
-			0 24px 54px -20px rgb(0 0 0 / 0.34),
-			0 0 0 0.5px color-mix(in oklab, var(--fg) 14%, transparent);
-	}
-
-	.card.hovered .card-frame {
-		box-shadow:
-			0 28px 60px -20px rgb(0 0 0 / 0.4),
-			0 0 0 0.5px color-mix(in oklab, var(--fg) 20%, transparent);
+	.card-veil {
+		position: absolute;
+		inset: 0;
+		z-index: 3;
+		background: var(--bg);
+		pointer-events: none;
 	}
 
 	.card-link:focus-visible .card-frame {
@@ -686,7 +742,6 @@
 	.card-media {
 		width: 100%;
 		height: 100%;
-		will-change: transform;
 	}
 
 	.card-media :global(.frame) {
@@ -710,6 +765,7 @@
 	}
 
 	.switcher-details-slot {
+		position: relative;
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
 		align-items: start;
@@ -719,14 +775,27 @@
 		padding-inline: var(--gutter);
 		box-sizing: border-box;
 		overflow: hidden;
-		-webkit-mask-image: linear-gradient(
-			to right,
-			transparent 0%,
-			#000 6%,
-			#000 94%,
-			transparent 100%
-		);
-		mask-image: linear-gradient(to right, transparent 0%, #000 6%, #000 94%, transparent 100%);
+	}
+
+	.switcher-details-slot::before,
+	.switcher-details-slot::after {
+		content: '';
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		width: 6%;
+		z-index: 2;
+		pointer-events: none;
+	}
+
+	.switcher-details-slot::before {
+		left: 0;
+		background: linear-gradient(to right, var(--bg), transparent);
+	}
+
+	.switcher-details-slot::after {
+		right: 0;
+		background: linear-gradient(to left, var(--bg), transparent);
 	}
 
 	.switcher-details {
@@ -737,7 +806,6 @@
 		width: 100%;
 		max-width: min(100%, 34rem);
 		text-align: center;
-		will-change: transform, opacity;
 	}
 
 	.details-head {
@@ -787,17 +855,14 @@
 		font-size: 13.5px;
 		line-height: 1.2;
 		color: var(--fg);
-		background: color-mix(in oklab, var(--button) 74%, transparent);
-		backdrop-filter: blur(16px) saturate(1.6);
-		-webkit-backdrop-filter: blur(16px) saturate(1.6);
+		background: color-mix(in oklab, var(--button) 84%, var(--bg));
 		box-shadow:
 			0 0 0 0.5px color-mix(in oklab, var(--fg) 16%, transparent),
 			0 10px 22px -16px rgb(0 0 0 / 0.3);
 		font-variant-numeric: tabular-nums;
 		transition:
 			transform var(--spring-pop-duration) var(--spring-pop),
-			background-color 200ms ease,
-			box-shadow 200ms ease;
+			background-color 200ms ease;
 	}
 
 	.open-cta svg {
@@ -815,10 +880,7 @@
 		.open-cta:hover,
 		.open-cta.hovered {
 			transform: scale(1.03);
-			background: color-mix(in oklab, var(--button) 92%, transparent);
-			box-shadow:
-				0 0 0 0.5px color-mix(in oklab, var(--fg) 26%, transparent),
-				0 14px 26px -16px rgb(0 0 0 / 0.34);
+			background: color-mix(in oklab, var(--button) 96%, var(--bg));
 		}
 
 		.open-cta:hover svg,
@@ -856,6 +918,9 @@
 		border: 0;
 		padding: 0;
 		cursor: pointer;
+		background: color-mix(in oklab, var(--button) 84%, var(--bg));
+		backdrop-filter: none;
+		-webkit-backdrop-filter: none;
 	}
 
 	.nav-btn:disabled {
@@ -867,7 +932,7 @@
 	.dots {
 		display: flex;
 		align-items: center;
-		gap: 6px;
+		gap: 2px;
 		list-style: none;
 		margin: 0;
 		padding: 0;
@@ -876,7 +941,7 @@
 	.dot-btn {
 		display: grid;
 		place-items: center;
-		padding: 10px 3px;
+		padding: 10px 0;
 		border: 0;
 		background: transparent;
 		cursor: pointer;
@@ -885,12 +950,13 @@
 
 	.dot-bar {
 		display: block;
-		width: 8px;
+		width: 24px;
 		height: 4px;
 		border-radius: 999px;
 		background: color-mix(in oklab, var(--fg) 26%, transparent);
+		transform: scaleX(0.35);
 		transition:
-			width 320ms cubic-bezier(0.22, 1, 0.36, 1),
+			transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
 			background-color 240ms ease;
 	}
 
@@ -899,7 +965,7 @@
 	}
 
 	.dot-btn.active .dot-bar {
-		width: 28px;
+		transform: scaleX(1);
 		background: var(--fg);
 	}
 
@@ -934,8 +1000,11 @@
 			margin: 26px 0 0;
 			touch-action: auto;
 			cursor: auto;
-			-webkit-mask-image: none;
-			mask-image: none;
+		}
+
+		.switcher-stage::before,
+		.switcher-stage::after {
+			display: none;
 		}
 
 		.track {
@@ -979,13 +1048,16 @@
 			opacity: 0.9;
 		}
 
+		.card-shadow,
+		.card-veil {
+			display: none;
+		}
+
 		.card-frame {
 			box-shadow:
 				0 18px 40px -20px rgb(0 0 0 / 0.3),
 				0 0 0 0.5px color-mix(in oklab, var(--fg) 14%, transparent);
-			transition:
-				transform 160ms ease-out,
-				box-shadow 200ms ease;
+			transition: transform 160ms ease-out;
 		}
 
 		.card-stack {
@@ -1048,6 +1120,9 @@
 			flex-shrink: 0;
 			width: 42px;
 			height: 42px;
+			background: color-mix(in oklab, var(--button) 84%, var(--bg));
+			backdrop-filter: none;
+			-webkit-backdrop-filter: none;
 		}
 
 		.mobile-open-btn svg {

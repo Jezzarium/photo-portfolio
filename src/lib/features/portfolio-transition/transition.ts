@@ -16,6 +16,7 @@ import {
 	consumePendingFlight,
 	createPortal,
 	getPendingCloseSlug,
+	getPendingCloseSrc,
 	getPendingOpenSrc,
 	hasPendingFlight,
 	offsetFlightRect,
@@ -28,7 +29,13 @@ import {
 	type ImageFrame
 } from './flight-portal.ts';
 
-export { clearPendingFlight, getPendingCloseSlug, getPendingOpenSrc, hasPendingFlight };
+export {
+	clearPendingFlight,
+	getPendingCloseSlug,
+	getPendingCloseSrc,
+	getPendingOpenSrc,
+	hasPendingFlight
+};
 
 /** Cap the entry stagger cascade to the first 12 grid tiles so offscreen rows aren't delayed. */
 const MAX_CASCADED_GRID_ITEMS = 12;
@@ -261,9 +268,16 @@ export async function finishOpenPortfolio(opts: {
 			}
 		});
 
+		const animatedEls = [...visibleItems, bannerCopyEl];
+		const clearAnimatedWillChange = () => {
+			for (const el of animatedEls) el.style.willChange = '';
+		};
+		for (const el of animatedEls) el.style.willChange = 'transform, opacity';
+
 		const enterTl = createTimeline({
 			id: 'Portfolio gallery enter',
-			autoplay: false
+			autoplay: false,
+			onComplete: clearAnimatedWillChange
 		});
 
 		if (visibleItems.length) {
@@ -314,6 +328,7 @@ export async function finishOpenPortfolio(opts: {
 			flightAnim.cancel();
 			untrackActiveFlight(flightAnim);
 			revealBanner();
+			clearAnimatedWillChange();
 			enterTl.revert();
 			if (activeTimeline === enterTl) activeTimeline = undefined;
 		};
@@ -545,7 +560,7 @@ export async function finishClosePortfolio(opts: {
 	} else {
 		toRect = readElementRectWithRadius(activeFrame);
 		toImage = activeImgEl
-			? readImageFrame(activeImgEl, toRect)
+			? readImageFrame(activeImgEl, toRect, flight.fromImage.aspectRatio)
 			: {
 					centerX: toRect.left + toRect.width / 2,
 					centerY: toRect.top + toRect.height / 2,
@@ -657,14 +672,15 @@ export async function finishClosePortfolio(opts: {
 
 	const headerEl = opts.rootEl.querySelector<HTMLElement>('.switcher-header');
 	const footerWrapEl = opts.rootEl.querySelector<HTMLElement>('.switcher-footer');
-	// Animate side cards' inner `.card-link` wrappers rather than `.track` so the returning card's
-	// container stays at opacity 1 / scale 1 if the portal reparents into it mid-flight.
+	// Animate only visible side cards' inner `.card-link` wrappers so hidden offscreen cards aren't
+	// promoted and the returning card's container stays at opacity 1 / scale 1 on reparenting.
 	const sideCardLinks = Array.from(opts.rootEl.querySelectorAll<HTMLElement>('.card'))
-		.filter((card) => card !== activeCardEl)
+		.filter((card) => card !== activeCardEl && card.style.visibility !== 'hidden')
 		.map((card) => card.querySelector<HTMLElement>('.card-link'))
 		.filter((el): el is HTMLElement => !!el);
 	const returningCardExtras = [
 		activeCardEl.querySelector<HTMLElement>('.card-stack'),
+		activeCardEl.querySelector<HTMLElement>('.card-shadow'),
 		activeCardEl.querySelector<HTMLElement>('.card-mobile-caption')
 	].filter((el): el is HTMLElement => !!el);
 

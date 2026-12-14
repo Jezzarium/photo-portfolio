@@ -114,6 +114,12 @@
 		min-width: 0;
 	}
 
+	/* Skip paint & raster work for below-the-fold rows during initial route mount/cascade. */
+	li:nth-child(n + 13) {
+		content-visibility: auto;
+		contain-intrinsic-size: auto 320px;
+	}
+
 	.grid :global(.thumb) {
 		aspect-ratio: var(--ar);
 	}

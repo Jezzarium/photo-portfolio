@@ -10,7 +10,18 @@ let currentIndex = -1;
 
 /** Keeps the path stack synchronized with SvelteKit navigations. Call once in the root layout. */
 export function trackNavigationHistory(): void {
+	if (typeof history !== 'undefined' && 'scrollRestoration' in history) {
+		history.scrollRestoration = 'manual';
+	}
+
 	afterNavigate((navigation) => {
+		// WebKit scopes `history.scrollRestoration` per HistoryItem and initializes new `pushState`
+		// entries to `'auto'`. Re-assert `'manual'` on every settled entry so `history.back()`
+		// never snaps the gallery back to an older scroll offset while a photo is closing.
+		if ('scrollRestoration' in history) {
+			history.scrollRestoration = 'manual';
+		}
+
 		const { from, to } = navigation;
 		if (!to) return;
 		const destinationPath = to.url.pathname;

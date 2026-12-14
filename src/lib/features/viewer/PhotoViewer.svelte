@@ -45,6 +45,10 @@
 		const nextTop = `${scrollY}px`;
 		if (viewerEl && viewerEl.style.top !== nextTop) viewerEl.style.top = nextTop;
 	};
+	const handleWindowScroll = () => {
+		if (heroFlight.guardClosingScroll()) return;
+		pinViewerToScroll();
+	};
 
 	// Opened from the grid (rather than deep-linked): fly in from its thumbnail.
 	const openedFromGrid = untrack(() => handoff.takeOpenedPhoto(photo.id));
@@ -225,7 +229,7 @@
 	}
 </script>
 
-<svelte:window onkeydown={handleKeyDown} onscroll={pinViewerToScroll} />
+<svelte:window onkeydown={handleKeyDown} onscroll={handleWindowScroll} />
 
 <div
 	class={['viewer', { opening: Boolean(openedFromGrid) }]}

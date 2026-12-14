@@ -77,6 +77,25 @@ function createDirectedHeroSpring(
 	return createSpringEase('hero', projectVelocityAlongFlight(from, to, velocityPxPerSec));
 }
 
+/** Instantly scrolls the window to `targetScrollY`, temporarily lifting locked root overflow if needed. */
+function scrollWindowInstant(targetScrollY: number): void {
+	window.scrollTo({ top: targetScrollY, behavior: 'instant' });
+	if (Math.abs(window.scrollY - targetScrollY) > 2) {
+		// Some WebKit / iOS Safari states ignore programmatic `window.scrollTo` while `overflow: hidden`
+		// is active on the root. Temporarily lift overflow (with `scrollbar-gutter: stable` keeping
+		// layout width fixed), flush layout, scroll, and restore it in the same turn.
+		const rootElement = document.documentElement;
+		const previousRootOverflow = rootElement.style.overflow;
+		const previousBodyOverflow = document.body.style.overflow;
+		rootElement.style.overflow = 'visible';
+		document.body.style.overflow = 'visible';
+		void rootElement.offsetHeight;
+		window.scrollTo({ top: targetScrollY, behavior: 'instant' });
+		rootElement.style.overflow = previousRootOverflow;
+		document.body.style.overflow = previousBodyOverflow;
+	}
+}
+
 /**
  * Scrolls the underlying gallery page so `photoId`'s thumbnail sits centered vertically in the
  * viewport (clamped to the document's natural height), ready for the closing flight to land on it.
@@ -98,21 +117,7 @@ export function revealThumbnailInGrid(photoId: string, onAfterScroll?: () => voi
 	);
 	if (desiredScrollY === Math.round(window.scrollY)) return;
 
-	window.scrollTo({ top: desiredScrollY, behavior: 'instant' });
-	if (Math.abs(window.scrollY - desiredScrollY) > 2) {
-		// Some WebKit / iOS Safari states ignore programmatic `window.scrollTo` while `overflow: hidden`
-		// is active on the root. Temporarily lift overflow (with `scrollbar-gutter: stable` keeping
-		// layout width fixed), flush layout, scroll, and restore it in the same turn.
-		const rootElement = document.documentElement;
-		const previousRootOverflow = rootElement.style.overflow;
-		const previousBodyOverflow = document.body.style.overflow;
-		rootElement.style.overflow = 'visible';
-		document.body.style.overflow = 'visible';
-		void rootElement.offsetHeight;
-		window.scrollTo({ top: desiredScrollY, behavior: 'instant' });
-		rootElement.style.overflow = previousRootOverflow;
-		document.body.style.overflow = previousBodyOverflow;
-	}
+	scrollWindowInstant(desiredScrollY);
 	onAfterScroll?.();
 }
 
@@ -157,6 +162,7 @@ export interface HeroFlightController {
 	): void;
 	commitDismiss(releaseVelocity: Point): void;
 	cancelPullToDismiss(photoElement?: HTMLElement): void;
+	guardClosingScroll(): boolean;
 	settlePhotoTransform(
 		photoElement: HTMLElement,
 		targetTransform: ElementTransform,
@@ -182,6 +188,7 @@ export function createHeroFlightController(
 	let settlingAnimation: WAAPIAnimation | undefined;
 	let dismissVelocity: Point = { x: 0, y: 0 };
 	let isLeaving = false;
+	let lockedClosingScrollY: number | undefined;
 	let closingPromise: Promise<void> | undefined;
 	let unclipTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -286,6 +293,16 @@ export function createHeroFlightController(
 		flyBackToThumbnail() {
 			if (closingPromise) return closingPromise;
 
+			// If `history.back()` triggered native browser scroll restoration back to an older
+			// grid offset, restore the aligned closing scroll position before measuring geometry.
+			if (
+				lockedClosingScrollY !== undefined &&
+				Math.abs(window.scrollY - lockedClosingScrollY) > 1
+			) {
+				scrollWindowInstant(lockedClosingScrollY);
+				options.pinViewerToScroll();
+			}
+
 			const photoId = options.getCurrentPhotoId();
 			const photoElement = getCurrentPhotoElement();
 			const thumbnailElement = findThumbnailElement(photoId);
@@ -302,6 +319,7 @@ export function createHeroFlightController(
 			} else {
 				options.pinViewerToScroll();
 			}
+			lockedClosingScrollY = window.scrollY;
 
 			const startTransform = holdActiveAnimation(photoElement);
 			const endTransform = computeTransformOntoBox(photoElement, thumbnailBox);
@@ -388,7 +406,16 @@ export function createHeroFlightController(
 		commitDismiss(releaseVelocity) {
 			dismissVelocity = releaseVelocity;
 			isLeaving = true;
+			lockedClosingScrollY = window.scrollY;
 			options.onDismissNavigate();
+		},
+
+		guardClosingScroll() {
+			if (lockedClosingScrollY === undefined) return false;
+			if (Math.abs(window.scrollY - lockedClosingScrollY) <= 1) return false;
+			scrollWindowInstant(lockedClosingScrollY);
+			options.pinViewerToScroll();
+			return true;
 		},
 
 		cancelPullToDismiss(photoElement) {

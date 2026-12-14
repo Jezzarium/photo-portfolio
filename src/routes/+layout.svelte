@@ -116,7 +116,7 @@
 	{@render children()}
 </main>
 
-<footer class={{ compact: isHome }}>
+<footer class={{ compact: isHome }} inert={Boolean(page.params.photo)}>
 	<p>
 		Photographs © {new Date().getFullYear()}
 		<a href="https://jabourjailibilodeau.ca">Justin Abourjaili-Bilodeau</a>. All rights reserved.
@@ -177,7 +177,7 @@
 		color: var(--fg);
 	}
 
-	@media (max-width: 720px) {
+	@media (max-width: 720px), (max-height: 480px) {
 		main.home {
 			overflow: visible;
 			padding-top: calc(28px + env(safe-area-inset-top));

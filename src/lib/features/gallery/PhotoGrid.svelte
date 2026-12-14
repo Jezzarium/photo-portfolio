@@ -106,11 +106,13 @@
 
 	.grid::after {
 		content: '';
-		flex: 999 1 0;
+		flex: 99999 1 0;
 	}
 
 	li {
-		flex: var(--ar) 1 calc(var(--ar) * var(--row));
+		/* Multiply flex-grow by 100 so a single portrait photo (--ar < 1) on a narrow row still has
+		   sum(flex-grow) >= 1 and expands to 100% of the row width instead of leaving a right gap. */
+		flex: calc(var(--ar) * 100) 1 calc(var(--ar) * var(--row));
 		min-width: 0;
 	}
 

@@ -22,6 +22,7 @@
 	let { data, children } = $props();
 	let trip = $derived(data.trip);
 	let cover = $derived(getCoverPhoto(trip));
+	let isPhotoRouteOpen = $derived(Boolean(page.params.photo));
 
 	const handoff = setGalleryHandoff(new GalleryHandoff());
 
@@ -118,21 +119,18 @@
 	<title>{trip.name} — Photographs</title>
 </svelte:head>
 
-<TripHeroBanner
-	{trip}
-	{cover}
-	{awaitingBanner}
-	{awaitingEntrance}
-	{heroPreview}
-	bind:bannerEl
-	bind:bannerCopyEl
-/>
+<div inert={isPhotoRouteOpen}>
+	<TripHeroBanner
+		{trip}
+		{cover}
+		{awaitingBanner}
+		{awaitingEntrance}
+		{heroPreview}
+		bind:bannerEl
+		bind:bannerCopyEl
+	/>
 
-<PhotoGrid
-	{trip}
-	{awaitingEntrance}
-	isPhotoRouteOpen={Boolean(page.params.photo)}
-	bind:gridEl
-/>
+	<PhotoGrid {trip} {awaitingEntrance} {isPhotoRouteOpen} bind:gridEl />
+</div>
 
 {@render children()}

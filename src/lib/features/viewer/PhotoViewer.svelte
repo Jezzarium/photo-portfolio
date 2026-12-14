@@ -2,7 +2,7 @@
 	import { onMount, untrack } from 'svelte';
 	import { afterNavigate, goto, onNavigate } from '$app/navigation';
 	import type { Photo as PhotoData, Trip } from '#lib/content/types.ts';
-	import { getGalleryHandoff } from '#lib/features/gallery/handoff.svelte.ts';
+	import { findThumbnailElement, getGalleryHandoff } from '#lib/features/gallery/handoff.svelte.ts';
 	import { preload, ratio, sizes, srcset } from '#lib/media/images.ts';
 	import Photo from '#lib/media/Photo.svelte';
 	import { prefersReducedMotion } from '#lib/motion/physics.ts';
@@ -181,8 +181,17 @@
 		const rootElement = document.documentElement;
 		rootElement.classList.add('locked');
 		element.addEventListener('wheel', wheelGestures.handleWheel, { passive: false });
+		// Move keyboard focus into the modal dialog so Tab stays inside the viewer instead of
+		// leaking into the background gallery.
+		element.focus({ preventScroll: true });
 
 		return () => {
+			const focusedInsideViewer =
+				document.activeElement === element ||
+				element.contains(document.activeElement) ||
+				document.activeElement === document.body;
+			const returnPhotoId = trip.photos[targetPage]?.id;
+
 			viewerEl = undefined;
 			element.removeEventListener('wheel', wheelGestures.handleWheel);
 			heroFlight.destroy();
@@ -193,6 +202,13 @@
 			rootElement.style.removeProperty('--veil');
 			rootElement.style.transition = '';
 			handoff.hiddenThumbId = undefined;
+
+			if (focusedInsideViewer && returnPhotoId) {
+				// Restore focus after Svelte removes `inert` from the underlying gallery wrapper.
+				queueMicrotask(() => {
+					findThumbnailElement(returnPhotoId)?.closest('a')?.focus({ preventScroll: true });
+				});
+			}
 		};
 	}
 
@@ -258,8 +274,10 @@
 
 	function handleKeyDown(event: KeyboardEvent) {
 		if (pointerGestures.isActive() || wheelGestures.isVerticalTossActive() || isScrubbing) return;
-		if (event.key === 'Escape') navigateUp(closeHref);
-		else if (event.key === 'ArrowLeft' && targetPage > 0) pager.goToPage(targetPage - 1);
+		if (event.key === 'Escape') {
+			if (zoomedPhotoId) heroFlight.unzoomPhoto();
+			else navigateUp(closeHref);
+		} else if (event.key === 'ArrowLeft' && targetPage > 0) pager.goToPage(targetPage - 1);
 		else if (event.key === 'ArrowRight' && targetPage < lastPageIndex) {
 			pager.goToPage(targetPage + 1);
 		}
@@ -274,6 +292,7 @@
 	role="dialog"
 	aria-modal="true"
 	aria-label={activePhoto.title}
+	tabindex="-1"
 	{@attach attachViewer}
 	{@attach preloadAdjacentSlides(trip, targetPage)}
 >
@@ -358,6 +377,10 @@
 		grid-template-columns: 1fr 360px;
 		overscroll-behavior: none;
 		touch-action: none; /* nothing scrolls the page out from under it */
+	}
+
+	.viewer:focus {
+		outline: none;
 	}
 
 	/* Its own layer so swiping down (which sets its opacity) can fade it to reveal the grid

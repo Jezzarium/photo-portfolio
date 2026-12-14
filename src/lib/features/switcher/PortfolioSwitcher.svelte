@@ -20,7 +20,7 @@
 	} from './switcher-animations.ts';
 	import { createSwitcherInput } from './switcher-input.ts';
 
-	const MOBILE_MEDIA_QUERY = '(max-width: 720px)';
+	const MOBILE_MEDIA_QUERY = '(max-width: 720px), (max-height: 480px)';
 
 	let { trips }: { trips: Trip[] } = $props();
 
@@ -635,7 +635,7 @@
 
 	/* Apply SSR initial 3D poses only before the desktop controller mounts, so clearing inline
 	   `filter` on centered cards never falls back to a card's initial side-card blur. */
-	@media (min-width: 721px) {
+	@media (min-width: 721px) and (min-height: 481px) {
 		.switcher:not(:global(.switcher-ready)) .card {
 			transform: var(--init-transform);
 			visibility: var(--init-visibility);
@@ -969,8 +969,9 @@
 		background: var(--fg);
 	}
 
-	/* Mobile: vertical editorial feed of stacked portfolio cards (the filmstrip scrubber lives in PhotoViewer). */
-	@media (max-width: 720px) {
+	/* Mobile & short landscape viewports: vertical editorial feed of stacked portfolio cards
+	   (the filmstrip scrubber lives in PhotoViewer). */
+	@media (max-width: 720px), (max-height: 480px) {
 		.switcher {
 			justify-content: flex-start;
 			container-type: normal;
@@ -1011,6 +1012,8 @@
 			display: flex;
 			flex-direction: column;
 			gap: 42px;
+			max-width: 520px;
+			margin-inline: auto;
 			perspective: none;
 		}
 

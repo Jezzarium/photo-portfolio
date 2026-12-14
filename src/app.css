@@ -64,8 +64,9 @@ html {
 	scrollbar-gutter: stable;
 }
 
-/* Home portfolio switcher fills one clean viewport on desktop, while scrolling naturally on mobile. */
-@media (min-width: 721px) {
+/* Home portfolio switcher fills one clean viewport on desktop, while scrolling naturally on mobile
+   or short landscape viewports where the fixed-height carousel chrome would clip. */
+@media (min-width: 721px) and (min-height: 481px) {
 	html.home {
 		overflow: hidden;
 		scrollbar-gutter: auto;

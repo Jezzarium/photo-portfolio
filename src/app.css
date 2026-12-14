@@ -64,16 +64,18 @@ html {
 	scrollbar-gutter: stable;
 }
 
-/* Home portfolio switcher fills one clean viewport with no scrollbar flicker or gutter offset. */
-html.home {
-	overflow: hidden;
-	scrollbar-gutter: auto;
-}
+/* Home portfolio switcher fills one clean viewport on desktop, while scrolling naturally on mobile. */
+@media (min-width: 721px) {
+	html.home {
+		overflow: hidden;
+		scrollbar-gutter: auto;
+	}
 
-html.home body {
-	height: 100vh;
-	height: 100dvh;
-	overflow: hidden;
+	html.home body {
+		height: 100vh;
+		height: 100dvh;
+		overflow: hidden;
+	}
 }
 
 /* While the viewer is open. The scrollbar gutter stays reserved so the page doesn't shift, and

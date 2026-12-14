@@ -82,9 +82,14 @@ export const sizes = {
 		return `(min-width: 900px) min(calc(100vw - 440px), calc((100vh - 80px) * ${aspectRatio})), min(100vw, calc((100vh - 92px) * ${aspectRatio}))`;
 	},
 
-	/** Mobile portfolio scrubber filmstrip thumbnail (at most ~48px wide, so always pick smallest width). */
+	/** Mobile photo viewer scrubber filmstrip thumbnail (at most ~48px wide, so always pick smallest width). */
 	scrubber(): string {
 		return '64px';
+	},
+
+	/** Partially tucked secondary print peeking behind a portfolio cover stack. */
+	stack(): string {
+		return '(max-width: 720px) 78vw, 420px';
 	}
 };
 

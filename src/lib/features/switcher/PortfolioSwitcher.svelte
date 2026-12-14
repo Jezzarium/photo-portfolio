@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { goto } from '$app/navigation';
-	import { getCoverPhoto, type Trip } from '#lib/content/types.ts';
+	import { afterNavigate, goto } from '$app/navigation';
+	import { getCoverPhoto, getStackPhotos, type Trip } from '#lib/content/types.ts';
 	import {
 		clearPendingFlight,
 		finishClosePortfolio,
@@ -10,7 +10,6 @@
 	} from '#lib/features/portfolio-transition/transition.ts';
 	import Photo from '#lib/media/Photo.svelte';
 	import { sizes } from '#lib/media/images.ts';
-	import PortfolioScrubber from './PortfolioScrubber.svelte';
 	import { computeInitialCardStyle, computeInitialDetailsStyle } from './card-layout.ts';
 	import {
 		getRememberedIndex,
@@ -19,6 +18,8 @@
 		type SwitcherController
 	} from './switcher-animations.ts';
 	import { createSwitcherInput } from './switcher-input.ts';
+
+	const MOBILE_MEDIA_QUERY = '(max-width: 720px)';
 
 	let { trips }: { trips: Trip[] } = $props();
 
@@ -37,9 +38,19 @@
 	const initialIndex = untrack(() => resolveInitialIndex(trips));
 	let activeIndex = $state(initialIndex);
 	let isDragging = $state(false);
+	let hoveredCardIndex = $state<number | null>(null);
 
 	let stageEl: HTMLElement | undefined;
 	const cardEls: HTMLElement[] = [];
+	let navigationSettled = false;
+	let pendingReturnStarter: (() => void) | undefined;
+
+	afterNavigate(() => {
+		navigationSettled = true;
+		const startReturn = pendingReturnStarter;
+		pendingReturnStarter = undefined;
+		startReturn?.();
+	});
 
 	let controller = $state.raw<SwitcherController | undefined>(undefined);
 
@@ -62,6 +73,27 @@
 		};
 	}
 
+	function setCardHover(index: number, entering: boolean) {
+		if (!controller || !matchMedia('(hover: hover)').matches) return;
+		if (entering) {
+			if (index !== activeIndex || isDragging) return;
+			hoveredCardIndex = index;
+			controller.hoverCard(cardEls[index] ?? null, true);
+		} else {
+			if (hoveredCardIndex === index) hoveredCardIndex = null;
+			controller.hoverCard(cardEls[index] ?? null, false);
+		}
+	}
+
+	function handleCardClick(event: MouseEvent, index: number) {
+		if (!controller) {
+			activeIndex = index;
+			setRememberedIndex(index);
+			return;
+		}
+		input.onCardClick(event, index);
+	}
+
 	const input = createSwitcherInput({
 		getController: () => controller,
 		getStageElement: () => stageEl,
@@ -70,6 +102,7 @@
 		getActiveIndex: () => activeIndex,
 		onDraggingChange: (dragging) => {
 			isDragging = dragging;
+			if (dragging) hoveredCardIndex = null;
 		},
 		onActivateCurrent: () => {
 			if (activeTrip) goto(`/${activeTrip.slug}`);
@@ -95,55 +128,101 @@
 			if (hiddenFrame) hiddenFrame.style.visibility = 'hidden';
 
 			let alive = true;
+			let mountGeneration = 0;
+			let hasMountedDesktopOnce = false;
+			let handledReturn = false;
+			let desktopController: SwitcherController | undefined;
 			let resizeObserver: ResizeObserver | undefined;
 			let cleanupClose: (() => void) | undefined;
 
-			mountSwitcher({
-				root,
-				cards,
-				detailsSlotEl: detailsSlot,
-				detailItems,
-				initialIndex: startIndex,
-				skipIntro: returning,
-				onActiveChange: (index) => {
-					activeIndex = index;
-				}
-			}).then((ctrl) => {
-				if (!alive) {
-					ctrl.destroy();
+			const mobileQuery = window.matchMedia(MOBILE_MEDIA_QUERY);
+
+			function teardownDesktop() {
+				resizeObserver?.disconnect();
+				resizeObserver = undefined;
+				desktopController?.destroy();
+				desktopController = undefined;
+				controller = undefined;
+				hoveredCardIndex = null;
+				isDragging = false;
+			}
+
+			function runReturnFlight(ctrl?: SwitcherController) {
+				if (!returning || handledReturn) return;
+				if (!navigationSettled) {
+					// Wait for `afterNavigate` so SvelteKit finishes restoring scroll position on mobile
+					// before measuring the receiving card frame.
+					pendingReturnStarter = () => runReturnFlight(desktopController);
 					return;
 				}
-				controller = ctrl;
-				resizeObserver = new ResizeObserver(() => ctrl.measure());
-				resizeObserver.observe(stage);
+				handledReturn = true;
+				pendingReturnStarter = undefined;
+				finishClosePortfolio({
+					rootEl: root,
+					activeCardEl: cards[startIndex],
+					activeCardIndex: startIndex,
+					switcher: ctrl
+				}).then((cleanup) => {
+					if (!alive) {
+						cleanup();
+						return;
+					}
+					cleanupClose = cleanup;
+				});
+			}
 
-				if (returning) {
-					finishClosePortfolio({
-						rootEl: root,
-						activeCardEl: cards[startIndex],
-						activeCardIndex: startIndex,
-						switcher: ctrl
-					}).then((cleanup) => {
-						if (!alive) {
-							cleanup();
-							return;
-						}
-						cleanupClose = cleanup;
-					});
+			function syncResponsiveMode() {
+				const generation = ++mountGeneration;
+				if (mobileQuery.matches) {
+					teardownDesktop();
+					runReturnFlight(undefined);
+					return;
 				}
-			});
+
+				if (desktopController) return;
+				const currentIndex = untrack(() => activeIndex);
+				const skipIntro = returning || hasMountedDesktopOnce;
+				hasMountedDesktopOnce = true;
+
+				mountSwitcher({
+					root,
+					cards,
+					detailsSlotEl: detailsSlot!,
+					detailItems,
+					initialIndex: currentIndex,
+					skipIntro,
+					onActiveChange: (index) => {
+						activeIndex = index;
+						hoveredCardIndex = null;
+					}
+				}).then((ctrl) => {
+					if (!alive || generation !== mountGeneration || mobileQuery.matches) {
+						ctrl.destroy();
+						return;
+					}
+					desktopController = ctrl;
+					controller = ctrl;
+					resizeObserver = new ResizeObserver(() => ctrl.measure());
+					resizeObserver.observe(stage!);
+					runReturnFlight(ctrl);
+				});
+			}
+
+			untrack(syncResponsiveMode);
+			mobileQuery.addEventListener('change', syncResponsiveMode);
 
 			return () => {
 				alive = false;
+				mountGeneration++;
+				pendingReturnStarter = undefined;
+				mobileQuery.removeEventListener('change', syncResponsiveMode);
 				cleanupClose?.();
 				cleanupClose = undefined;
 				if (returning && hasPendingFlight('close')) {
 					clearPendingFlight();
 					if (hiddenFrame) hiddenFrame.style.visibility = '';
 				}
-				resizeObserver?.disconnect();
-				controller?.destroy();
-				controller = undefined;
+				teardownDesktop();
 			};
 		};
 	}
@@ -162,6 +241,9 @@
 
 	<header class="switcher-header">
 		<h1>Justin Abourjaili-Bilodeau</h1>
+		<p class="switcher-eyebrow">
+			{trips.length} {trips.length === 1 ? 'portfolio' : 'portfolios'}
+		</p>
 	</header>
 
 	<div
@@ -172,53 +254,106 @@
 		onpointerup={input.onPointerEnd}
 		onpointercancel={input.onPointerEnd}
 		role="region"
-		aria-roledescription="carousel"
 		aria-label="Portfolio showcase"
 	>
 		<div class="track">
 			{#each trips as trip, index (trip.slug)}
 				{@const cover = getCoverPhoto(trip)}
+				{@const stackPhotos = getStackPhotos(trip, 2)}
 				{@const isActive = index === activeIndex}
 				{@const initialStyle = computeInitialCardStyle(index, initialIndex)}
 				<article
-					class={['card', { active: isActive }]}
+					class={['card', { active: isActive, hovered: isActive && hoveredCardIndex === index }]}
+					data-trip={trip.slug}
 					{@attach registerCard(index)}
-					style:transform={initialStyle.transform}
-					style:opacity={initialStyle.opacity}
-					style:filter={initialStyle.filter}
-					style:z-index={initialStyle.zIndex}
+					style:--init-transform={initialStyle.transform}
+					style:--init-opacity={initialStyle.opacity}
+					style:--init-filter={initialStyle.filter ?? 'none'}
+					style:--init-z={initialStyle.zIndex}
+					style:--card-focus={initialStyle.focus}
 				>
 					<a
 						class="card-link"
 						href="/{trip.slug}"
-						aria-current={isActive ? 'true' : undefined}
-						aria-label={isActive
-							? `Open ${trip.name} (${trip.year})`
+						aria-current={isActive && controller ? 'true' : undefined}
+						aria-label={isActive || !controller
+							? `Open ${trip.name} (${trip.year}, ${trip.photos.length} ${trip.photos.length === 1 ? 'photo' : 'photos'})`
 							: `Focus ${trip.name} (${trip.year})`}
-						onclick={(event) => input.onCardClick(event, index)}
-						onmouseenter={(event) => {
-							if (isActive && matchMedia('(hover: hover)').matches) {
-								controller?.hoverCard(event.currentTarget.querySelector('.card-frame'), true);
-							}
-						}}
-						onmouseleave={(event) => {
-							controller?.hoverCard(event.currentTarget.querySelector('.card-frame'), false);
-						}}
+						onclick={(event) => handleCardClick(event, index)}
+						onmouseenter={() => setCardHover(index, true)}
+						onmouseleave={() => setCardHover(index, false)}
 					>
-						<div class="card-frame">
-							<div class="card-media">
-								{#if cover}
-									<Photo
-										class="frame"
-										{trip}
-										photo={cover}
-										sizes={sizes.card(cover)}
-										eager={true}
-										fetchpriority={index < 2 ? 'high' : undefined}
-										alt={trip.name}
-									/>
+						<div class="card-visual">
+							{#if stackPhotos.length > 0}
+								<div class="card-stack" aria-hidden="true">
+									{#if stackPhotos[1]}
+										<div class="stack-slot stack-slot-2">
+											<div class="stack-sheet">
+												<Photo
+													class="stack-photo"
+													{trip}
+													photo={stackPhotos[1]}
+													sizes={sizes.stack()}
+													eager={index < 2}
+													alt=""
+												/>
+											</div>
+										</div>
+									{/if}
+									{#if stackPhotos[0]}
+										<div class="stack-slot stack-slot-1">
+											<div class="stack-sheet">
+												<Photo
+													class="stack-photo"
+													{trip}
+													photo={stackPhotos[0]}
+													sizes={sizes.stack()}
+													eager={index < 2}
+													alt=""
+												/>
+											</div>
+										</div>
+									{/if}
+								</div>
+							{/if}
+
+							<div class="card-frame">
+								<div class="card-media">
+									{#if cover}
+										<Photo
+											class="frame"
+											{trip}
+											photo={cover}
+											sizes={sizes.card(cover)}
+											eager={index < 3}
+											fetchpriority={index < 2 ? 'high' : undefined}
+											alt={trip.name}
+										/>
+									{/if}
+								</div>
+							</div>
+						</div>
+
+						<div class="card-mobile-caption">
+							<div class="mobile-caption-copy">
+								<div class="mobile-caption-head">
+									<h2 class="mobile-caption-title">{trip.name}</h2>
+									{#if trip.isPlaceholder}
+										<span class="placeholder-tag">Placeholder</span>
+									{/if}
+								</div>
+								<p class="mobile-caption-meta">
+									<span>{trip.year}</span>
+									<span aria-hidden="true">·</span>
+									<span>{trip.photos.length} {trip.photos.length === 1 ? 'photo' : 'photos'}</span>
+								</p>
+								{#if trip.tagline}
+									<p class="mobile-caption-tagline">{trip.tagline}</p>
 								{/if}
 							</div>
+							<span class="round-button mobile-open-btn" aria-hidden="true">
+								<svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
+							</span>
 						</div>
 					</a>
 				</article>
@@ -228,7 +363,7 @@
 
 	{#if activeTrip}
 		<div class="switcher-footer">
-			<!-- Each portfolio's title & description sits in the same grid cell (reserving the
+			<!-- Each portfolio's title, tagline & CTA sits in the same grid cell (reserving the
 			     tallest item's height) and slides horizontally 1:1 with its cover card above. -->
 			<div class="switcher-details-slot">
 				{#each trips as trip, index (trip.slug)}
@@ -245,8 +380,6 @@
 							<h2 class="details-title">{trip.name}</h2>
 							<span class="dot" aria-hidden="true">·</span>
 							<span class="details-meta">{trip.year}</span>
-							<span class="dot" aria-hidden="true">·</span>
-							<span class="details-meta">{trip.photos.length} photos</span>
 							{#if trip.isPlaceholder}
 								<span class="placeholder-tag">Placeholder</span>
 							{/if}
@@ -254,6 +387,21 @@
 						{#if trip.tagline}
 							<p class="tagline">{trip.tagline}</p>
 						{/if}
+						<a
+							class={['open-cta', { hovered: isActive && hoveredCardIndex === index }]}
+							href="/{trip.slug}"
+							tabindex={isActive ? 0 : -1}
+							onmouseenter={() => setCardHover(index, true)}
+							onmouseleave={() => setCardHover(index, false)}
+						>
+							<span
+								>View {trip.photos.length}
+								{trip.photos.length === 1 ? 'photo' : 'photos'}</span
+							>
+							<svg viewBox="0 0 24 24" aria-hidden="true">
+								<path d="M5 12h14M13 6l6 6-6 6" />
+							</svg>
+						</a>
 					</div>
 				{/each}
 			</div>
@@ -297,10 +445,6 @@
 						<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg>
 					</button>
 				</div>
-
-				<div class="rail-mobile">
-					<PortfolioScrubber {trips} {activeIndex} {initialIndex} {controller} />
-				</div>
 			</nav>
 		</div>
 	{/if}
@@ -336,8 +480,10 @@
 		position: relative;
 		z-index: 2;
 		display: flex;
+		flex-direction: column;
 		justify-content: center;
 		align-items: center;
+		gap: 4px;
 		text-align: center;
 		flex-shrink: 0;
 	}
@@ -349,19 +495,26 @@
 		text-wrap: balance;
 	}
 
+	.switcher-eyebrow {
+		font-size: 13px;
+		letter-spacing: 0.03em;
+		color: var(--muted);
+		font-variant-numeric: tabular-nums;
+	}
+
 	/* Full-bleed horizontal focus stage extending edge-to-edge past --gutter.
 	   --stage-gap controls the visual breathing room between the card and header/footer;
-	   --stage-pad-y extends the masked box vertically so drop shadows and hover lift never clip,
-	   while negative margin-block keeps the tight visual rhythm. */
+	   --stage-pad-y extends the masked box vertically so drop shadows, fanned prints, and hover lift
+	   never clip, while negative margin-block keeps the tight visual rhythm. */
 	.switcher-stage {
-		--stage-chrome: 168px;
-		--stage-gap: clamp(16px, 3.4cqh, 34px);
-		--stage-pad-y: max(var(--stage-gap), 48px);
+		--stage-chrome: 228px;
+		--stage-gap: clamp(16px, 3.2cqh, 32px);
+		--stage-pad-y: max(var(--stage-gap), 52px);
 		--stage-bleed: calc(var(--stage-pad-y) - var(--stage-gap));
 		--card-h: clamp(
 			140px,
 			min(calc(100cqh - var(--stage-chrome) - var(--stage-gap) * 2), calc(82cqw / 0.73)),
-			620px
+			580px
 		);
 		--card-w: min(82cqw, calc(var(--card-h) * 0.82));
 		position: relative;
@@ -409,16 +562,98 @@
 		will-change: transform, opacity, filter;
 	}
 
+	/* Apply SSR initial 3D poses only before the desktop controller mounts, so clearing inline
+	   `filter` on centered cards never falls back to a card's initial side-card blur. */
+	@media (min-width: 721px) {
+		.switcher:not(:global(.switcher-ready)) .card {
+			transform: var(--init-transform);
+			opacity: var(--init-opacity);
+			filter: var(--init-filter);
+			z-index: var(--init-z);
+		}
+	}
+
 	.card-link {
 		display: block;
 		width: 100%;
 		height: 100%;
-		color: #fff;
+		color: inherit;
 		outline: none;
+		-webkit-tap-highlight-color: transparent;
+	}
+
+	.card-visual {
+		position: relative;
+		width: 100%;
+		height: 100%;
+	}
+
+	/* Secondary photos stacked behind the cover print so each card reads immediately as a collection. */
+	.card-stack {
+		position: absolute;
+		inset: 0;
+		z-index: 0;
+		pointer-events: none;
+	}
+
+	.stack-slot {
+		position: absolute;
+		inset: 0;
+		transform-origin: 50% 62%;
+		will-change: transform, opacity;
+	}
+
+	.stack-slot-1 {
+		z-index: 1;
+		transform: translate3d(
+				calc(-5px - var(--card-focus, 1) * 10px),
+				calc(-2px - var(--card-focus, 1) * 3px),
+				0
+			)
+			rotate(calc(-1.4deg - var(--card-focus, 1) * 2.2deg))
+			scale(calc(0.935 + var(--card-focus, 1) * 0.01));
+		opacity: calc(0.55 + var(--card-focus, 1) * 0.45);
+	}
+
+	.stack-slot-2 {
+		z-index: 0;
+		transform: translate3d(
+				calc(6px + var(--card-focus, 1) * 11px),
+				calc(-1px - var(--card-focus, 1) * 2px),
+				0
+			)
+			rotate(calc(1.6deg + var(--card-focus, 1) * 2.4deg))
+			scale(calc(0.915 + var(--card-focus, 1) * 0.01));
+		opacity: calc(0.42 + var(--card-focus, 1) * 0.52);
+	}
+
+	.stack-sheet {
+		width: 100%;
+		height: 100%;
+		border-radius: 14px;
+		overflow: hidden;
+		background: color-mix(in oklab, var(--fg) 8%, var(--bg));
+		box-shadow:
+			0 16px 34px -18px rgb(0 0 0 / 0.28),
+			0 0 0 1px color-mix(in oklab, var(--bg) 62%, var(--fg) 14%);
+		will-change: transform;
+	}
+
+	.stack-sheet :global(.stack-photo) {
+		width: 100%;
+		height: 100%;
+		filter: brightness(0.9) saturate(0.88);
+	}
+
+	@media (prefers-color-scheme: dark) {
+		.stack-sheet :global(.stack-photo) {
+			filter: brightness(0.74) saturate(0.84);
+		}
 	}
 
 	.card-frame {
 		position: relative;
+		z-index: 2;
 		width: 100%;
 		height: 100%;
 		overflow: hidden;
@@ -436,6 +671,12 @@
 			0 0 0 0.5px color-mix(in oklab, var(--fg) 14%, transparent);
 	}
 
+	.card.hovered .card-frame {
+		box-shadow:
+			0 28px 60px -20px rgb(0 0 0 / 0.4),
+			0 0 0 0.5px color-mix(in oklab, var(--fg) 20%, transparent);
+	}
+
 	.card-link:focus-visible .card-frame {
 		box-shadow:
 			0 0 0 2px var(--bg),
@@ -451,6 +692,10 @@
 	.card-media :global(.frame) {
 		width: 100%;
 		height: 100%;
+	}
+
+	.card-mobile-caption {
+		display: none;
 	}
 
 	.switcher-footer {
@@ -486,6 +731,9 @@
 
 	.switcher-details {
 		grid-area: 1 / 1;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
 		width: 100%;
 		max-width: min(100%, 34rem);
 		text-align: center;
@@ -529,6 +777,69 @@
 		color: var(--muted);
 	}
 
+	.open-cta {
+		margin-top: 12px;
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+		padding: 7px 14px 7px 16px;
+		border-radius: 999px;
+		font-size: 13.5px;
+		line-height: 1.2;
+		color: var(--fg);
+		background: color-mix(in oklab, var(--button) 74%, transparent);
+		backdrop-filter: blur(16px) saturate(1.6);
+		-webkit-backdrop-filter: blur(16px) saturate(1.6);
+		box-shadow:
+			0 0 0 0.5px color-mix(in oklab, var(--fg) 16%, transparent),
+			0 10px 22px -16px rgb(0 0 0 / 0.3);
+		font-variant-numeric: tabular-nums;
+		transition:
+			transform var(--spring-pop-duration) var(--spring-pop),
+			background-color 200ms ease,
+			box-shadow 200ms ease;
+	}
+
+	.open-cta svg {
+		width: 15px;
+		height: 15px;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.9;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+		transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+
+	@media (hover: hover) {
+		.open-cta:hover,
+		.open-cta.hovered {
+			transform: scale(1.03);
+			background: color-mix(in oklab, var(--button) 92%, transparent);
+			box-shadow:
+				0 0 0 0.5px color-mix(in oklab, var(--fg) 26%, transparent),
+				0 14px 26px -16px rgb(0 0 0 / 0.34);
+		}
+
+		.open-cta:hover svg,
+		.open-cta.hovered svg {
+			transform: translateX(3px);
+		}
+	}
+
+	.open-cta:active {
+		transform: scale(0.95);
+		transition-duration: 70ms;
+		transition-timing-function: ease-out;
+	}
+
+	.open-cta:focus-visible {
+		outline: none;
+		box-shadow:
+			0 0 0 2px var(--bg),
+			0 0 0 4px var(--fg);
+	}
+
 	.switcher-rail {
 		display: flex;
 		justify-content: center;
@@ -539,11 +850,6 @@
 		display: flex;
 		align-items: center;
 		gap: 14px;
-	}
-
-	.rail-mobile {
-		display: none;
-		width: 100%;
 	}
 
 	.nav-btn {
@@ -597,21 +903,166 @@
 		background: var(--fg);
 	}
 
+	/* Mobile: vertical editorial feed of stacked portfolio cards (the filmstrip scrubber lives in PhotoViewer). */
 	@media (max-width: 720px) {
+		.switcher {
+			justify-content: flex-start;
+			container-type: normal;
+		}
+
+		.ambient-wash {
+			inset: -28px calc(var(--gutter) * -1) auto;
+			height: 440px;
+			background: radial-gradient(
+				ellipse 90% 70% at 50% 24%,
+				color-mix(in oklab, var(--ambient, transparent) 16%, transparent),
+				transparent 74%
+			);
+		}
+
+		.switcher-header {
+			align-items: flex-start;
+			text-align: left;
+		}
+
+		h1 {
+			font-size: clamp(24px, 6.4vw, 28px);
+		}
+
 		.switcher-stage {
-			--stage-chrome: 220px;
+			height: auto;
+			margin: 26px 0 0;
+			touch-action: auto;
+			cursor: auto;
+			-webkit-mask-image: none;
+			mask-image: none;
+		}
+
+		.track {
+			display: flex;
+			flex-direction: column;
+			gap: 42px;
+			perspective: none;
+		}
+
+		.card {
+			position: relative;
+			top: auto;
+			left: auto;
+			width: 100%;
+			height: auto;
+			margin: 0;
+			transform: none;
+			opacity: 1;
+			filter: none;
+			z-index: auto;
+			will-change: auto;
+		}
+
+		.card-link {
+			height: auto;
+		}
+
+		.card-visual {
+			width: calc(100% - 22px);
+			margin: 8px auto 0;
+			aspect-ratio: 4 / 3.9;
+		}
+
+		.stack-slot-1 {
+			transform: translate3d(-10px, -6px, 0) rotate(-3deg) scale(0.95);
+			opacity: 0.96;
+		}
+
+		.stack-slot-2 {
+			transform: translate3d(11px, -4px, 0) rotate(3.4deg) scale(0.93);
+			opacity: 0.9;
+		}
+
+		.card-frame {
+			box-shadow:
+				0 18px 40px -20px rgb(0 0 0 / 0.3),
+				0 0 0 0.5px color-mix(in oklab, var(--fg) 14%, transparent);
+			transition:
+				transform 160ms ease-out,
+				box-shadow 200ms ease;
+		}
+
+		.card-stack {
+			transition: transform 160ms ease-out;
+		}
+
+		.card-link:active .card-frame {
+			transform: scale(0.982);
+		}
+
+		.card-link:active .card-stack {
+			transform: scale(0.968);
+		}
+
+		.card-mobile-caption {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			gap: 16px;
+			margin-top: 14px;
+			padding-inline: 2px;
+		}
+
+		.mobile-caption-copy {
+			min-width: 0;
+			flex: 1;
+		}
+
+		.mobile-caption-head {
+			display: flex;
+			align-items: center;
+			flex-wrap: wrap;
+			gap: 8px;
+		}
+
+		.mobile-caption-title {
+			font-size: 21px;
+			line-height: 1.18;
+			letter-spacing: -0.01em;
+		}
+
+		.mobile-caption-meta {
+			margin-top: 3px;
+			display: flex;
+			align-items: center;
+			gap: 6px;
+			font-size: 13.5px;
+			color: var(--muted);
+			font-variant-numeric: tabular-nums;
+		}
+
+		.mobile-caption-tagline {
+			margin-top: 5px;
+			font-size: 14.5px;
+			line-height: 1.38;
+			color: var(--muted);
+		}
+
+		.mobile-open-btn {
+			flex-shrink: 0;
+			width: 42px;
+			height: 42px;
+		}
+
+		.mobile-open-btn svg {
+			width: 18px;
+			height: 18px;
+		}
+
+		.card-link:active .mobile-open-btn {
+			transform: scale(0.86);
+			background-color: color-mix(in oklab, var(--button) 64%, var(--fg) 12%);
+			transition-duration: 70ms;
 		}
 
 		.switcher-footer {
-			gap: clamp(8px, 1.4vh, 12px);
-		}
-
-		.rail-desktop {
 			display: none;
-		}
-
-		.rail-mobile {
-			display: block;
 		}
 	}
 </style>

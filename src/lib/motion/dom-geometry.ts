@@ -76,3 +76,29 @@ export function readElementRectWithRadius(
 		radius
 	};
 }
+
+/**
+ * Computes an element's layout `(left, top)` in document coordinates by walking `offsetParent`,
+ * avoiding stale viewport coordinates that iOS Safari can return from `getBoundingClientRect()`
+ * immediately after programmatic `window.scrollTo()`.
+ */
+export function readDocumentPosition(element: HTMLElement): { left: number; top: number } {
+	let left = 0;
+	let top = 0;
+	let node: HTMLElement | null = element;
+	while (node) {
+		left += node.offsetLeft;
+		top += node.offsetTop;
+		const parent = node.offsetParent as HTMLElement | null;
+		if (parent) {
+			left += parent.clientLeft;
+			top += parent.clientTop;
+			if (parent !== document.body && parent !== document.documentElement) {
+				left -= parent.scrollLeft;
+				top -= parent.scrollTop;
+			}
+		}
+		node = parent;
+	}
+	return { left, top };
+}

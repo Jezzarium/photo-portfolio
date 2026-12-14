@@ -176,4 +176,16 @@
 	footer a:hover {
 		color: var(--fg);
 	}
+
+	@media (max-width: 720px) {
+		main.home {
+			overflow: visible;
+			padding-top: calc(28px + env(safe-area-inset-top));
+			padding-bottom: 24px;
+		}
+
+		footer.compact {
+			padding: 28px var(--gutter) calc(24px + env(safe-area-inset-bottom));
+		}
+	}
 </style>

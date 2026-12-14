@@ -7,6 +7,10 @@ export const SLIDE_GAP_PX = 24;
 export const FLICK_VELOCITY_PX_PER_SEC = 400;
 /** Upper speed limit (pages/s) when transferring a flick's velocity into the pager spring. */
 export const MAX_PAGER_VELOCITY_PAGES_PER_SEC = 8;
+/** Short momentum projection window (seconds) when releasing a filmstrip scrubber drag. */
+const SCRUB_MOMENTUM_SECONDS = 0.16;
+/** Overscroll resistance factor when scrubbing past the first or last photo in the filmstrip. */
+const SCRUB_EDGE_RESISTANCE = 0.28;
 
 /** Nearly critically damped spring: crisp settle with subtle give on hard flicks. */
 const PAGER_SPRING_RESPONSE_SECONDS = 0.38;
@@ -39,6 +43,19 @@ export function rubberBandPagePosition(
 	if (constrained < 0) return -rubberBand(-constrained, 1);
 	if (constrained > lastPageIndex) return lastPageIndex + rubberBand(constrained - lastPageIndex, 1);
 	return constrained;
+}
+
+/**
+ * Applies soft edge resistance when scrubbing across the full trip filmstrip past the first (`0`)
+ * or last (`lastPageIndex`) photo.
+ */
+export function rubberBandScrubPosition(rawPagePosition: number, lastPageIndex: number): number {
+	if (lastPageIndex <= 0) return 0;
+	if (rawPagePosition < 0) return rawPagePosition * SCRUB_EDGE_RESISTANCE;
+	if (rawPagePosition > lastPageIndex) {
+		return lastPageIndex + (rawPagePosition - lastPageIndex) * SCRUB_EDGE_RESISTANCE;
+	}
+	return rawPagePosition;
 }
 
 /**
@@ -91,9 +108,12 @@ export interface ViewerPager {
 		targetPage: number
 	): { startIndex: number; endIndex: number };
 	setPosition(pagePosition: number): void;
+	scrubTo(pagePosition: number): void;
+	releaseScrub(velocityPagesPerSec: number): void;
 	goToPage(pageIndex: number, launchVelocityPagesPerSec?: number): void;
 	releaseDrag(velocityXPxPerSec: number, slidePitchPx: number, grabHeading: number): void;
 	grab(): number;
+	subscribe(listener: () => void): () => void;
 	syncFromRoute(routePageIndex: number, isUserDraggingOrSwiping: boolean): void;
 	stop(): void;
 }
@@ -105,6 +125,13 @@ export interface ViewerPager {
 export function createViewerPager(options: ViewerPagerOptions): ViewerPager {
 	let currentTargetPage = options.initialPage;
 	let lastRequestedRoutePage = options.initialPage;
+	const listeners = new Set<() => void>();
+
+	function notifyListeners(): void {
+		for (const listener of listeners) {
+			listener();
+		}
+	}
 
 	const spring = new SpringValue(
 		options.initialPage,
@@ -114,26 +141,28 @@ export function createViewerPager(options: ViewerPagerOptions): ViewerPager {
 			const trackElement = options.getTrackElement();
 			if (trackElement) trackElement.style.transform = trackTransformCss(pagePosition);
 			options.onVisibleWindowChange(Math.floor(pagePosition), Math.ceil(pagePosition));
+			notifyListeners();
 		}
 	);
 
 	function goToPage(pageIndex: number, launchVelocityPagesPerSec?: number): void {
-		options.onBeforePageChange(pageIndex);
-		currentTargetPage = pageIndex;
-		options.onTargetPageChange(pageIndex);
+		const clampedPage = clamp(pageIndex, 0, options.getLastPageIndex());
+		options.onBeforePageChange(clampedPage);
+		currentTargetPage = clampedPage;
+		options.onTargetPageChange(clampedPage);
 
 		if (prefersReducedMotion()) {
-			spring.set(pageIndex);
+			spring.set(clampedPage);
 		} else {
 			if (launchVelocityPagesPerSec !== undefined) {
 				spring.velocity = launchVelocityPagesPerSec;
 			}
-			spring.to(pageIndex);
+			spring.to(clampedPage);
 		}
 
-		if (pageIndex !== lastRequestedRoutePage) {
-			lastRequestedRoutePage = pageIndex;
-			options.onSyncUrlToPage(pageIndex);
+		if (clampedPage !== lastRequestedRoutePage) {
+			lastRequestedRoutePage = clampedPage;
+			options.onSyncUrlToPage(clampedPage);
 		}
 	}
 
@@ -162,6 +191,35 @@ export function createViewerPager(options: ViewerPagerOptions): ViewerPager {
 			spring.set(pagePosition);
 		},
 
+		scrubTo(rawPagePosition) {
+			const lastPageIndex = options.getLastPageIndex();
+			const boundedPosition = rubberBandScrubPosition(rawPagePosition, lastPageIndex);
+			spring.set(boundedPosition);
+
+			const nearestPage = clamp(Math.round(boundedPosition), 0, lastPageIndex);
+			if (nearestPage !== currentTargetPage) {
+				currentTargetPage = nearestPage;
+				options.onTargetPageChange(nearestPage);
+			}
+		},
+
+		releaseScrub(velocityPagesPerSec) {
+			const lastPageIndex = options.getLastPageIndex();
+			const maxThrow = Math.max(1, lastPageIndex);
+			const momentumOffset = clamp(
+				velocityPagesPerSec * SCRUB_MOMENTUM_SECONDS,
+				-maxThrow,
+				maxThrow
+			);
+			const nextPage = clamp(Math.round(spring.value + momentumOffset), 0, lastPageIndex);
+			const launchVelocity = clamp(
+				velocityPagesPerSec,
+				-MAX_PAGER_VELOCITY_PAGES_PER_SEC,
+				MAX_PAGER_VELOCITY_PAGES_PER_SEC
+			);
+			goToPage(nextPage, launchVelocity);
+		},
+
 		goToPage,
 
 		releaseDrag(velocityXPxPerSec, slidePitchPx, grabHeading) {
@@ -184,6 +242,13 @@ export function createViewerPager(options: ViewerPagerOptions): ViewerPager {
 			const heading = spring.moving ? Math.sign(spring.target - spring.value) : 0;
 			spring.stop();
 			return heading;
+		},
+
+		subscribe(listener) {
+			listeners.add(listener);
+			return () => {
+				listeners.delete(listener);
+			};
 		},
 
 		syncFromRoute(routePageIndex, isUserDraggingOrSwiping) {

@@ -7,7 +7,7 @@ import {
 	type Timeline
 } from 'animejs';
 import { ensureEditor, isEditorReady } from '#lib/dev/editor.ts';
-import { readElementRectWithRadius } from '#lib/motion/dom-geometry.ts';
+import { readDocumentPosition, readElementRectWithRadius } from '#lib/motion/dom-geometry.ts';
 import { computeCoverSize } from '#lib/motion/math.ts';
 import { prefersReducedMotion } from '#lib/motion/physics.ts';
 import { createAdaptiveFlightDriver, createFlightDriver, type FlightFrame } from './flight-frame.ts';
@@ -93,7 +93,10 @@ export async function startOpenPortfolio(slug: string): Promise<boolean> {
 	clearPendingFlight();
 	clearActiveTimeline();
 
-	const activeFrame = document.querySelector<HTMLElement>('.card.active .card-frame');
+	const activeCard =
+		document.querySelector<HTMLElement>(`.card[data-trip="${CSS.escape(slug)}"]`) ??
+		document.querySelector<HTMLElement>('.card.active');
+	const activeFrame = activeCard?.querySelector<HTMLElement>('.card-frame');
 	const imgEl = activeFrame?.querySelector<HTMLImageElement>('img');
 	if (!activeFrame || !imgEl) return false;
 
@@ -481,26 +484,86 @@ export async function finishClosePortfolio(opts: {
 		return () => {};
 	}
 
-	const toRect = readElementRectWithRadius(activeFrame);
-	const toImage: ImageFrame = activeImgEl
-		? readImageFrame(activeImgEl, toRect)
-		: {
-				centerX: toRect.left + toRect.width / 2,
-				centerY: toRect.top + toRect.height / 2,
-				...computeCoverSize(
-					toRect.width * CARD_MEDIA_ZOOM_SCALE,
-					toRect.height * CARD_MEDIA_ZOOM_SCALE,
-					flight.fromImage.aspectRatio
-				),
-				aspectRatio: flight.fromImage.aspectRatio
-			};
+	const attachToCardLocal = !opts.switcher;
+	const cardVisualEl = activeFrame.parentElement as HTMLElement | null;
 	const stageEl = opts.rootEl.querySelector<HTMLElement>('.switcher-stage');
-	const stageRect = stageEl?.getBoundingClientRect();
-	const stageLocalTop = stageRect ? stageRect.top - toRect.top : -Infinity;
-	const stageLocalBottom = stageRect ? stageRect.bottom - toRect.top : Infinity;
-	const stageLocalLeft = stageRect ? stageRect.left - toRect.left : -Infinity;
-	const stageLocalRight = stageRect ? stageRect.right - toRect.left : Infinity;
-	const stageMaskMarginX = stageRect ? stageRect.width * STAGE_MASK_EDGE_RATIO : 0;
+
+	let fromRect = flight.fromRect;
+	let fromImage = flight.fromImage;
+	let toRect: ReturnType<typeof readElementRectWithRadius>;
+	let toImage: ImageFrame;
+	let stageLocalTop = -Infinity;
+	let stageLocalBottom = Infinity;
+	let stageLocalLeft = -Infinity;
+	let stageLocalRight = Infinity;
+	let stageMaskMarginX = 0;
+
+	if (attachToCardLocal && cardVisualEl) {
+		// On mobile's scrollable vertical feed, anchor the returning portal directly inside the
+		// receiving card's `.card-visual` at local `(0, 0)` using `offsetParent` document geometry.
+		// This avoids iOS Safari's stale `getBoundingClientRect()` right after `window.scrollTo()`
+		// and guarantees a 0px-error landing even if the user scrolls mid-flight.
+		let docPos = readDocumentPosition(activeFrame);
+		const frameWidth = activeFrame.offsetWidth;
+		const frameHeight = activeFrame.offsetHeight;
+		const approxTop = docPos.top - window.scrollY;
+		const approxBottom = approxTop + frameHeight;
+
+		if (
+			approxBottom < MIN_VISIBLE_BANNER_PX ||
+			approxTop > window.innerHeight - MIN_VISIBLE_BANNER_PX
+		) {
+			activeCardEl.scrollIntoView({ block: 'center', behavior: 'instant' });
+			docPos = readDocumentPosition(activeFrame);
+		}
+
+		const radius = parseFloat(getComputedStyle(activeFrame).borderRadius) || 14;
+		const localOffsetX = window.scrollX - docPos.left;
+		const localOffsetY = window.scrollY - docPos.top;
+
+		fromRect = offsetFlightRect(flight.fromRect, localOffsetX, localOffsetY);
+		fromImage = offsetImageFrame(flight.fromImage, localOffsetX, localOffsetY);
+		toRect = {
+			left: 0,
+			top: 0,
+			width: frameWidth,
+			height: frameHeight,
+			radius
+		};
+		const toCover = computeCoverSize(frameWidth, frameHeight, flight.fromImage.aspectRatio);
+		toImage = {
+			centerX: frameWidth / 2,
+			centerY: frameHeight / 2,
+			width: toCover.width,
+			height: toCover.height,
+			aspectRatio: flight.fromImage.aspectRatio
+		};
+
+		cardVisualEl.append(flight.shadow, flight.portal);
+		activeCardEl.style.zIndex = '15';
+		if (stageEl) stageEl.style.zIndex = '15';
+	} else {
+		toRect = readElementRectWithRadius(activeFrame);
+		toImage = activeImgEl
+			? readImageFrame(activeImgEl, toRect)
+			: {
+					centerX: toRect.left + toRect.width / 2,
+					centerY: toRect.top + toRect.height / 2,
+					...computeCoverSize(
+						toRect.width * CARD_MEDIA_ZOOM_SCALE,
+						toRect.height * CARD_MEDIA_ZOOM_SCALE,
+						flight.fromImage.aspectRatio
+					),
+					aspectRatio: flight.fromImage.aspectRatio
+				};
+
+		const stageRect = stageEl?.getBoundingClientRect();
+		stageLocalTop = stageRect ? stageRect.top - toRect.top : -Infinity;
+		stageLocalBottom = stageRect ? stageRect.bottom - toRect.top : Infinity;
+		stageLocalLeft = stageRect ? stageRect.left - toRect.left : -Infinity;
+		stageLocalRight = stageRect ? stageRect.right - toRect.left : Infinity;
+		stageMaskMarginX = stageRect ? stageRect.width * STAGE_MASK_EDGE_RATIO : 0;
+	}
 
 	activeFrame.style.visibility = 'hidden';
 
@@ -552,11 +615,11 @@ export async function finishClosePortfolio(opts: {
 
 	const returnDriver = createAdaptiveFlightDriver({
 		elements: flight,
-		fromRect: flight.fromRect,
-		fromImage: flight.fromImage,
+		fromRect,
+		fromImage,
 		toRect,
 		toImage,
-		positioning: 'fixed',
+		positioning: attachToCardLocal && cardVisualEl ? 'absolute' : 'fixed',
 		scrimStart: 1,
 		scrimEnd: 0,
 		scrimWindow: [0, 0.55],
@@ -572,6 +635,10 @@ export async function finishClosePortfolio(opts: {
 		unsubscribeSwitcher?.();
 		unsubscribeSwitcher = undefined;
 		restoreStageMask();
+		if (attachToCardLocal) {
+			activeCardEl.style.zIndex = '';
+			if (stageEl) stageEl.style.zIndex = '';
+		}
 		activeFrame.style.visibility = '';
 		removeFlightElements(flight);
 	};
@@ -596,6 +663,10 @@ export async function finishClosePortfolio(opts: {
 		.filter((card) => card !== activeCardEl)
 		.map((card) => card.querySelector<HTMLElement>('.card-link'))
 		.filter((el): el is HTMLElement => !!el);
+	const returningCardExtras = [
+		activeCardEl.querySelector<HTMLElement>('.card-stack'),
+		activeCardEl.querySelector<HTMLElement>('.card-mobile-caption')
+	].filter((el): el is HTMLElement => !!el);
 
 	const settleTl = createTimeline({
 		id: 'Switcher return settle',
@@ -641,6 +712,19 @@ export async function finishClosePortfolio(opts: {
 				ease: cubicBezier(0.22, 1, 0.36, 1)
 			},
 			160
+		);
+	}
+
+	if (returningCardExtras.length) {
+		settleTl.add(
+			returningCardExtras,
+			{
+				id: 'Return active card details',
+				opacity: { from: 0, to: 1 },
+				duration: 420,
+				ease: cubicBezier(0.22, 1, 0.36, 1)
+			},
+			180
 		);
 	}
 

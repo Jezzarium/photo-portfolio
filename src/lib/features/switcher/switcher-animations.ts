@@ -6,7 +6,7 @@ import {
 	DEFAULT_CARD_WIDTH_PX,
 	applyCardPose,
 	applyDetailsPose,
-	applyPinnedDetailsPose,
+	clearCardPose,
 	computeCardPose,
 	computeDetailsPose,
 	rubberBandStripPosition,
@@ -23,27 +23,15 @@ const MAX_MOMENTUM_THROW_CARDS = 0.85;
 /** Minimum release speed (cards/sec) on a single-card stage swipe to guarantee advancing 1 card. */
 const STAGE_FLICK_VELOCITY_CARDS_PER_SEC = 1.15;
 
-export interface ScrubOptions {
-	/** Keeps portfolio title & description pinned statically in center instead of sliding. */
-	pinDetails?: boolean;
-}
-
-export interface SettleOptions {
-	/** Overrides the default single-card throw cap (e.g. allowing multi-portfolio scrubber flicks). */
-	maxThrowCards?: number;
-	/** Keeps details pinned in center until this settle glide finishes (used on scrubber release). */
-	pinDetails?: boolean;
-}
-
 export interface SwitcherController {
 	/** Jump or glide to a portfolio index. */
 	goTo(index: number, immediate?: boolean): void;
 	/** Step relative to the current target index (e.g. -1 or +1). */
 	step(delta: number): void;
 	/** Directly scrub the continuous position during pointer drag input. */
-	scrub(nextPosition: number, options?: ScrubOptions): void;
+	scrub(nextPosition: number): void;
 	/** Release pointer drag with optional velocity (in cards/sec) and glide to the target index. */
-	settle(velocityCardsPerSec?: number, options?: SettleOptions): void;
+	settle(velocityCardsPerSec?: number): void;
 	/** Current continuous position along the strip. */
 	getPosition(): number;
 	/** Currently active (nearest) integer index. */
@@ -54,11 +42,11 @@ export interface SwitcherController {
 	getCardPose(index: number): CardPose | undefined;
 	/** Subscribe to strip movement and pose updates; returns an unsubscribe function. */
 	subscribe(listener: () => void): () => void;
-	/** Hover lift / rest animations for the focused card's frame. */
-	hoverCard(frame: HTMLElement | null, entering: boolean): void;
+	/** Hover lift and stacked-print fan animations for the focused portfolio card. */
+	hoverCard(cardEl: HTMLElement | null, entering: boolean): void;
 	/** Remeasure card width after layout resize. */
 	measure(): void;
-	/** Clean up animations and listeners on unmount or HMR. */
+	/** Clean up animations, listeners, and inline carousel styles on unmount or responsive switch. */
 	destroy(): void;
 }
 
@@ -112,9 +100,9 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 	const listeners = new Set<() => void>();
 
 	let glideAnim: JSAnimation | undefined;
-	let hoverAnim: JSAnimation | undefined;
+	let hoverAnims: JSAnimation[] = [];
+	let hoveredCardEl: HTMLElement | null = null;
 	let introTimeline: Timeline | undefined;
-	let pinDetails = false;
 
 	function notifyListeners(): void {
 		for (const listener of listeners) {
@@ -157,11 +145,7 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 
 			const detailEl = detailItems[index];
 			if (detailEl) {
-				if (pinDetails) {
-					applyPinnedDetailsPose(detailEl, index === nearestIndex);
-				} else {
-					applyDetailsPose(detailEl, computeDetailsPose(offset, cardWidth, feel));
-				}
+				applyDetailsPose(detailEl, computeDetailsPose(offset, cardWidth, feel));
 			}
 		}
 
@@ -250,12 +234,28 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 		}
 	};
 
-	function glideTo(index: number, immediate = false, keepPinned = false): void {
+	function cancelHoverAnims(): void {
+		for (const anim of hoverAnims) {
+			anim.cancel();
+		}
+		hoverAnims = [];
+	}
+
+	function resetHoverCardImmediately(cardEl: HTMLElement | null): void {
+		if (!cardEl) return;
+		const frame = cardEl.querySelector<HTMLElement>('.card-frame');
+		const leftSheet = cardEl.querySelector<HTMLElement>('.stack-slot-1 .stack-sheet');
+		const rightSheet = cardEl.querySelector<HTMLElement>('.stack-slot-2 .stack-sheet');
+		if (frame) frame.style.transform = '';
+		if (leftSheet) leftSheet.style.transform = '';
+		if (rightSheet) rightSheet.style.transform = '';
+	}
+
+	function glideTo(index: number, immediate = false): void {
 		if (destroyed || cardCount === 0) return;
 		const clampedIndex = clampIndex(index);
 		if (
 			!immediate &&
-			keepPinned === pinDetails &&
 			clampedIndex === targetIndex &&
 			glideAnim &&
 			!glideAnim.completed &&
@@ -264,9 +264,11 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 		) {
 			return;
 		}
+		if (hoveredCardEl && cards[clampedIndex] !== hoveredCardEl) {
+			hoverCard(hoveredCardEl, false);
+		}
 		targetIndex = clampedIndex;
 		rememberedIndex = clampedIndex;
-		pinDetails = keepPinned;
 		glideAnim?.cancel();
 
 		if (
@@ -276,7 +278,6 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 		) {
 			currentPosition = clampedIndex;
 			renderCards();
-			pinDetails = false;
 			return;
 		}
 
@@ -284,77 +285,144 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 			id: 'Portfolio focus glide',
 			position: clampedIndex,
 			duration: 680,
-			ease: cubicBezier(0.22, 1, 0.36, 1),
-			onComplete: () => {
-				if (glideAnim === anim) {
-					pinDetails = false;
-				}
-			}
+			ease: cubicBezier(0.22, 1, 0.36, 1)
 		});
 		glideAnim = anim;
 		notifyListeners();
 	}
 
 	function goTo(index: number, immediate = false): void {
-		glideTo(index, immediate, false);
+		glideTo(index, immediate);
 	}
 
 	function step(delta: number): void {
 		goTo(targetIndex + delta);
 	}
 
-	function scrub(nextPosition: number, scrubOptions?: ScrubOptions): void {
+	function scrub(nextPosition: number): void {
 		if (destroyed || cardCount === 0) return;
+		if (hoveredCardEl) {
+			hoverCard(hoveredCardEl, false);
+		}
 		glideAnim?.cancel();
-		pinDetails = Boolean(scrubOptions?.pinDetails);
 		currentPosition = rubberBandStripPosition(nextPosition, cardCount);
 		targetIndex = clampIndex(Math.round(currentPosition));
 		renderCards();
 	}
 
-	function settle(velocityCardsPerSec = 0, settleOptions?: SettleOptions): void {
+	function settle(velocityCardsPerSec = 0): void {
 		if (destroyed || cardCount === 0) return;
-		const maxThrow = settleOptions?.maxThrowCards ?? MAX_MOMENTUM_THROW_CARDS;
-		const keepPinned = Boolean(settleOptions?.pinDetails);
-		const isSingleCardStage = settleOptions?.maxThrowCards === undefined;
 
-		if (isSingleCardStage && Math.abs(velocityCardsPerSec) >= STAGE_FLICK_VELOCITY_CARDS_PER_SEC) {
+		if (Math.abs(velocityCardsPerSec) >= STAGE_FLICK_VELOCITY_CARDS_PER_SEC) {
 			const flickTarget =
 				velocityCardsPerSec > 0
 					? Math.floor(currentPosition) + 1
 					: Math.ceil(currentPosition) - 1;
-			glideTo(flickTarget, false, keepPinned);
+			glideTo(flickTarget);
 			return;
 		}
 
 		const momentumOffset = clamp(
 			velocityCardsPerSec * MOMENTUM_THROW_SECONDS,
-			-maxThrow,
-			maxThrow
+			-MAX_MOMENTUM_THROW_CARDS,
+			MAX_MOMENTUM_THROW_CARDS
 		);
-		glideTo(Math.round(currentPosition + momentumOffset), false, keepPinned);
+		glideTo(Math.round(currentPosition + momentumOffset));
 	}
 
-	function hoverCard(frame: HTMLElement | null, entering: boolean): void {
-		if (destroyed || !frame || prefersReducedMotion()) return;
-		hoverAnim?.cancel();
+	function hoverCard(cardEl: HTMLElement | null, entering: boolean): void {
+		if (destroyed || !cardEl || prefersReducedMotion()) return;
+		if (entering && hoveredCardEl && hoveredCardEl !== cardEl) {
+			resetHoverCardImmediately(hoveredCardEl);
+		}
+		cancelHoverAnims();
+
+		const frame = cardEl.querySelector<HTMLElement>('.card-frame');
+		const leftSheet = cardEl.querySelector<HTMLElement>('.stack-slot-1 .stack-sheet');
+		const rightSheet = cardEl.querySelector<HTMLElement>('.stack-slot-2 .stack-sheet');
+
 		if (entering) {
-			hoverAnim = animate(frame, {
-				id: 'Focused card hover',
-				scale: 1.022,
-				duration: 380,
-				ease: cubicBezier(0.22, 1, 0.36, 1)
-			});
+			hoveredCardEl = cardEl;
+			if (frame) {
+				hoverAnims.push(
+					animate(frame, {
+						id: 'Focused card hover',
+						scale: 1.022,
+						y: -3,
+						duration: 380,
+						ease: cubicBezier(0.22, 1, 0.36, 1)
+					})
+				);
+			}
+			if (leftSheet) {
+				hoverAnims.push(
+					animate(leftSheet, {
+						id: 'Stack left fan hover',
+						x: -11,
+						y: -4,
+						rotate: -2.4,
+						scale: 1.01,
+						duration: 420,
+						ease: cubicBezier(0.22, 1, 0.36, 1)
+					})
+				);
+			}
+			if (rightSheet) {
+				hoverAnims.push(
+					animate(rightSheet, {
+						id: 'Stack right fan hover',
+						x: 12,
+						y: -3,
+						rotate: 2.6,
+						scale: 1.01,
+						duration: 420,
+						ease: cubicBezier(0.22, 1, 0.36, 1)
+					})
+				);
+			}
 		} else {
-			hoverAnim = animate(frame, {
-				id: 'Focused card rest',
-				scale: 1,
-				duration: 420,
-				ease: cubicBezier(0.22, 1, 0.36, 1)
-			});
+			if (hoveredCardEl === cardEl) hoveredCardEl = null;
+			if (frame) {
+				hoverAnims.push(
+					animate(frame, {
+						id: 'Focused card rest',
+						scale: 1,
+						y: 0,
+						duration: 420,
+						ease: cubicBezier(0.22, 1, 0.36, 1)
+					})
+				);
+			}
+			if (leftSheet) {
+				hoverAnims.push(
+					animate(leftSheet, {
+						id: 'Stack left fan rest',
+						x: 0,
+						y: 0,
+						rotate: 0,
+						scale: 1,
+						duration: 440,
+						ease: cubicBezier(0.22, 1, 0.36, 1)
+					})
+				);
+			}
+			if (rightSheet) {
+				hoverAnims.push(
+					animate(rightSheet, {
+						id: 'Stack right fan rest',
+						x: 0,
+						y: 0,
+						rotate: 0,
+						scale: 1,
+						duration: 440,
+						ease: cubicBezier(0.22, 1, 0.36, 1)
+					})
+				);
+			}
 		}
 	}
 
+	root.classList.add('switcher-ready');
 	measure();
 
 	// Entrance choreography timeline (scrubbable & savable in the Anime.js Editor).
@@ -449,9 +517,15 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 			destroyed = true;
 			listeners.clear();
 			glideAnim?.cancel();
-			hoverAnim?.cancel();
+			cancelHoverAnims();
+			resetHoverCardImmediately(hoveredCardEl);
+			hoveredCardEl = null;
 			introTimeline?.revert();
 			feelSetter?.revert();
+			root.classList.remove('switcher-ready');
+			for (let index = 0; index < cardCount; index++) {
+				clearCardPose(cards[index], cardMediaEls[index]);
+			}
 		}
 	};
 }

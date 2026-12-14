@@ -1,23 +1,23 @@
 import { clamp, lerp } from '#lib/motion/math.ts';
 
-/** Geometry & visual constants for the iOS Photos–style mobile portfolio scrubber filmstrip. */
+/** Geometry & visual constants for the iOS Photos–style mobile photo viewer scrubber filmstrip. */
 export const SCRUBBER_LAYOUT = {
-	/** Packed thumbnail width (px) — wide enough to keep each portfolio cover clearly legible. */
-	baseWidth: 34,
+	/** Packed thumbnail width (px) — compact enough to scrub long trips smoothly with one thumb. */
+	baseWidth: 26,
 	/** Expanded thumbnail width (px) when centered and resting in its pocket. */
-	activeWidth: 48,
+	activeWidth: 44,
 	/** Full thumbnail height (px) at center focus. */
-	activeHeight: 50,
-	/** Compact thumbnail height (px) for inactive neighbors (matching the ~4:5 card proportion). */
-	baseHeight: 42,
+	activeHeight: 46,
+	/** Compact thumbnail height (px) for inactive neighbors. */
+	baseHeight: 38,
 	/** Horizontal gap (px) between adjacent packed thumbnails. */
-	baseGap: 5,
+	baseGap: 4,
 	/** Extra horizontal breathing room (px) on each side of the centered thumbnail at rest. */
-	activeSideGap: 12,
+	activeSideGap: 11,
 	/** Corner radius (px) of compact inactive thumbnails. */
-	baseRadius: 5,
+	baseRadius: 4,
 	/** Corner radius (px) of the expanded active thumbnail. */
-	activeRadius: 7,
+	activeRadius: 6,
 	/** Resting opacity of inactive thumbnails. */
 	inactiveOpacityRest: 0.78,
 	/** Slightly dimmer inactive opacity while actively scrubbing so the centered thumb pops. */
@@ -58,7 +58,7 @@ export interface InitialScrubberThumbStyle {
  * Computes exact per-thumbnail positions, widths, clip insets, and opacities for the filmstrip.
  *
  * Uses a tent focus weight (`max(0, 1 - |i - clampedPosition|)`) so the sum of widths and pocket
- * gaps stays strictly invariant between any two adjacent portfolios — preventing outer-edge wobble
+ * gaps stays strictly invariant between any two adjacent photos — preventing outer-edge wobble
  * while smoothly opening the centered thumbnail's pocket at rest (`pocketOpen = 1`) and packing
  * into a uniform 1:1 ribbon while scrubbing (`pocketOpen = 0`).
  */
@@ -153,7 +153,9 @@ export function computeScrubberLayout(
 }
 
 /** Formats a `ScrubberThumbPose`'s compositor `clip-path` value. */
-export function formatThumbClipPath(pose: Pick<ScrubberThumbPose, 'clipX' | 'clipY' | 'radius'>): string {
+export function formatThumbClipPath(
+	pose: Pick<ScrubberThumbPose, 'clipX' | 'clipY' | 'radius'>
+): string {
 	return `inset(${pose.clipY.toFixed(2)}px ${pose.clipX.toFixed(2)}px ${pose.clipY.toFixed(2)}px ${pose.clipX.toFixed(2)}px round ${pose.radius.toFixed(2)}px)`;
 }
 
@@ -194,7 +196,7 @@ export function computeInitialScrubberThumbStyle(
 	if (!pose) {
 		return {
 			transform: 'translate3d(0px, 0px, 0px)',
-			clipPath: 'inset(0px 0px 0px 0px round 6px)',
+			clipPath: 'inset(0px 0px 0px 0px round 5px)',
 			opacity: 0,
 			zIndex: 10,
 			ringOpacity: 0

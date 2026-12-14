@@ -1,46 +1,55 @@
 <script lang="ts">
-	import { getCoverPhoto, type Trip } from '#lib/content/types.ts';
-	import Photo from '#lib/media/Photo.svelte';
+	import type { Trip } from '#lib/content/types.ts';
 	import { sizes } from '#lib/media/images.ts';
-	import { createScrubber } from './scrubber-input.ts';
+	import Photo from '#lib/media/Photo.svelte';
+	import type { ViewerPager } from './pager.ts';
+	import { createPhotoScrubber } from './scrubber-input.ts';
 	import { SCRUBBER_LAYOUT, computeInitialScrubberThumbStyle } from './scrubber-layout.ts';
-	import type { SwitcherController } from './switcher-animations.ts';
 
 	let {
-		trips,
+		trip,
 		activeIndex,
 		initialIndex,
-		controller
+		pager,
+		onScrubStart,
+		onScrubbingChange
 	}: {
-		trips: Trip[];
+		trip: Trip;
 		activeIndex: number;
 		initialIndex: number;
-		controller: SwitcherController | undefined;
+		pager: ViewerPager;
+		onScrubStart?: () => void;
+		onScrubbingChange?: (scrubbing: boolean) => void;
 	} = $props();
 
 	let isScrubbing = $state(false);
 
-	const scrubber = createScrubber({
+	const scrubber = createPhotoScrubber({
 		getInitialIndex: () => initialIndex,
+		onScrubStart: () => onScrubStart?.(),
 		onScrubbingChange: (scrubbing) => {
 			isScrubbing = scrubbing;
+			onScrubbingChange?.(scrubbing);
 		}
 	});
 </script>
 
 <div
 	class={['scrubber', { scrubbing: isScrubbing }]}
-	{@attach scrubber.attach(controller, trips.length)}
+	{@attach scrubber.attach(pager, trip.photos.length)}
 	style:--thumb-w={`${SCRUBBER_LAYOUT.activeWidth}px`}
 	style:--thumb-h={`${SCRUBBER_LAYOUT.activeHeight}px`}
 	role="region"
-	aria-label="Portfolio filmstrip scrubber"
+	aria-label="Photo filmstrip scrubber"
 >
 	<ol class="scrubber-strip">
-		{#each trips as trip, index (trip.slug)}
-			{@const cover = getCoverPhoto(trip)}
+		{#each trip.photos as item, index (item.id)}
 			{@const isActive = index === activeIndex}
-			{@const initialStyle = computeInitialScrubberThumbStyle(index, initialIndex, trips.length)}
+			{@const initialStyle = computeInitialScrubberThumbStyle(
+				index,
+				initialIndex,
+				trip.photos.length
+			)}
 			<li
 				class={['scrubber-thumb', { active: isActive }]}
 				style:transform={initialStyle.transform}
@@ -51,20 +60,18 @@
 				<button
 					type="button"
 					class="scrubber-btn"
-					aria-label={`${trip.name} (${trip.year})`}
+					aria-label={`${item.title} (${index + 1} of ${trip.photos.length})`}
 					aria-current={isActive ? 'true' : undefined}
-					onclick={(event) => scrubber.onThumbClick(event, controller, index)}
+					onclick={(event) => scrubber.onThumbClick(event, pager, index)}
 				>
-					{#if cover}
-						<Photo
-							class="scrubber-photo"
-							{trip}
-							photo={cover}
-							sizes={sizes.scrubber()}
-							eager={true}
-							alt=""
-						/>
-					{/if}
+					<Photo
+						class="scrubber-photo"
+						{trip}
+						photo={item}
+						sizes={sizes.scrubber()}
+						eager={Math.abs(index - activeIndex) <= 10}
+						alt=""
+					/>
 					<span
 						class="scrubber-ring"
 						style:opacity={initialStyle.ringOpacity}
@@ -81,7 +88,7 @@
 	.scrubber {
 		position: relative;
 		width: calc(100% + var(--gutter) * 2);
-		height: 66px;
+		height: 60px;
 		margin-inline: calc(var(--gutter) * -1);
 		touch-action: none;
 		cursor: grab;
@@ -143,9 +150,9 @@
 	.scrubber-ring {
 		position: absolute;
 		inset: 0;
-		border-radius: 7px;
+		border-radius: 6px;
 		pointer-events: none;
-		box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--fg) 22%, transparent);
+		box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--fg) 24%, transparent);
 	}
 
 	.scrubber-btn:focus-visible .scrubber-ring {
@@ -155,7 +162,7 @@
 
 	.scrubber-tick {
 		position: absolute;
-		bottom: 2px;
+		bottom: 1px;
 		left: 50%;
 		width: 4px;
 		height: 4px;

@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { fade } from 'svelte/transition';
-	import type { Photo } from '#lib/content/types.ts';
+	import type { Photo, Trip } from '#lib/content/types.ts';
 	import { prefersReducedMotion } from '#lib/motion/physics.ts';
+	import type { ViewerPager } from './pager.ts';
+	import PhotoScrubber from './PhotoScrubber.svelte';
 
 	/** Horizontal drift distance (px) when transitioning captions between adjacent photos. */
 	const CAPTION_DRIFT_X_PX = 12;
@@ -11,22 +13,34 @@
 	const CAPTION_FADE_OUT_MS = 120;
 
 	let {
+		trip,
 		photo,
 		index,
+		initialIndex,
 		totalCount,
 		prevHref,
 		nextHref,
 		driftDirection,
+		pager,
 		isOpening = false,
+		isScrubbing = false,
+		onScrubStart,
+		onScrubbingChange,
 		asideEl = $bindable<HTMLElement | undefined>()
 	}: {
+		trip: Trip;
 		photo: Photo;
 		index: number;
+		initialIndex: number;
 		totalCount: number;
 		prevHref: string | undefined;
 		nextHref: string | undefined;
 		driftDirection: number;
+		pager: ViewerPager;
 		isOpening?: boolean;
+		isScrubbing?: boolean;
+		onScrubStart?: () => void;
+		onScrubbingChange?: (scrubbing: boolean) => void;
 		asideEl?: HTMLElement;
 	} = $props();
 
@@ -38,20 +52,36 @@
 	}
 </script>
 
-<aside class={{ opening: isOpening }} {@attach attachAside}>
+<aside class={{ opening: isOpening, 'has-scrubber': totalCount > 1 }} {@attach attachAside}>
 	<div class="captions">
 		{#key photo.id}
 			<div
-				class="caption"
+				class={['caption', { scrubbing: isScrubbing }]}
 				style:--dx="{driftDirection * CAPTION_DRIFT_X_PX}px"
 				style:--dy="{driftDirection ? 0 : CAPTION_OPEN_DRIFT_Y_PX}px"
-				out:fade={{ duration: prefersReducedMotion() ? 0 : CAPTION_FADE_OUT_MS }}
+				out:fade={{ duration: prefersReducedMotion() || isScrubbing ? 0 : CAPTION_FADE_OUT_MS }}
 			>
-				<h2>{photo.title}</h2>
+				<div class="caption-head">
+					<h2>{photo.title}</h2>
+					<span class="mobile-count">{index + 1} / {totalCount}</span>
+				</div>
 				{#if photo.description}<p>{photo.description}</p>{/if}
 			</div>
 		{/key}
 	</div>
+
+	{#if totalCount > 1}
+		<div class="mobile-scrubber">
+			<PhotoScrubber
+				{trip}
+				activeIndex={index}
+				{initialIndex}
+				{pager}
+				{onScrubStart}
+				{onScrubbingChange}
+			/>
+		</div>
+	{/if}
 
 	<nav>
 		<span class="count">{index + 1} / {totalCount}</span>
@@ -113,11 +143,30 @@
 		animation: caption-in var(--spring-ui-duration) var(--spring-ui) backwards;
 	}
 
+	.caption.scrubbing {
+		animation: none;
+	}
+
 	@keyframes caption-in {
 		from {
 			opacity: 0;
 			transform: translate(var(--dx), var(--dy));
 		}
+	}
+
+	.caption-head {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 12px;
+	}
+
+	.mobile-count {
+		display: none;
+		flex-shrink: 0;
+		font-size: 13px;
+		color: var(--muted);
+		font-variant-numeric: tabular-nums;
 	}
 
 	h2 {
@@ -130,6 +179,11 @@
 		max-width: 36ch;
 	}
 
+	.mobile-scrubber {
+		display: none;
+		margin-top: 12px;
+	}
+
 	nav {
 		display: flex;
 		justify-content: space-between;
@@ -137,6 +191,10 @@
 		margin-top: 32px;
 		font-size: 13px;
 		color: var(--muted);
+	}
+
+	.count {
+		font-variant-numeric: tabular-nums;
 	}
 
 	.arrows {
@@ -162,7 +220,23 @@
 
 	@media (max-width: 899px) {
 		aside {
-			padding: 0 var(--gutter) 24px;
+			padding: 0 var(--gutter) calc(14px + env(safe-area-inset-bottom));
+		}
+
+		.caption p {
+			margin-top: 4px;
+		}
+
+		aside.has-scrubber .mobile-count {
+			display: inline;
+		}
+
+		aside.has-scrubber .mobile-scrubber {
+			display: block;
+		}
+
+		aside.has-scrubber nav {
+			display: none;
 		}
 
 		nav {

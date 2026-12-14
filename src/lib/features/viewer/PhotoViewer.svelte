@@ -59,6 +59,11 @@
 	let visibleEndPage = $state(initialIndex);
 	/** Photo id currently zoomed in; its slide requests the highest resolution image available. */
 	let zoomedPhotoId = $state<string | undefined>(undefined);
+	let isScrubbing = $state(false);
+
+	const activePhoto = $derived(trip.photos[targetPage] ?? photo);
+	const activePrev = $derived(targetPage === index ? prev : trip.photos[targetPage - 1]);
+	const activeNext = $derived(targetPage === index ? next : trip.photos[targetPage + 1]);
 
 	const heroFlight = createHeroFlightController({
 		getStageElement: () => stageEl,
@@ -134,10 +139,15 @@
 	// Direction the caption drifts in: along the swipe direction when paging, upward on open.
 	let previousIndex = initialIndex;
 	const captionDriftDirection = $derived.by(() => {
-		const direction = Math.sign(index - previousIndex);
-		previousIndex = index;
+		const direction = Math.sign(targetPage - previousIndex);
+		previousIndex = targetPage;
 		return direction;
 	});
+
+	function handleScrubStart() {
+		heroFlight.clipStageIfOpening();
+		if (zoomedPhotoId) heroFlight.unzoomPhoto();
+	}
 
 	function attachViewer(element: HTMLElement) {
 		viewerEl = element;
@@ -208,7 +218,7 @@
 	afterNavigate(() => {
 		pager.syncFromRoute(
 			index,
-			pointerGestures.isDragging() || wheelGestures.isHorizontalSwipeActive()
+			pointerGestures.isDragging() || wheelGestures.isHorizontalSwipeActive() || isScrubbing
 		);
 	});
 
@@ -220,7 +230,7 @@
 	});
 
 	function handleKeyDown(event: KeyboardEvent) {
-		if (pointerGestures.isActive() || wheelGestures.isVerticalTossActive()) return;
+		if (pointerGestures.isActive() || wheelGestures.isVerticalTossActive() || isScrubbing) return;
 		if (event.key === 'Escape') navigateUp(closeHref);
 		else if (event.key === 'ArrowLeft' && targetPage > 0) pager.goToPage(targetPage - 1);
 		else if (event.key === 'ArrowRight' && targetPage < lastPageIndex) {
@@ -236,15 +246,15 @@
 	style:top="{initialScrollTop}px"
 	role="dialog"
 	aria-modal="true"
-	aria-label={photo.title}
+	aria-label={activePhoto.title}
 	{@attach attachViewer}
 	{@attach preloadAdjacentSlides(trip, targetPage)}
 >
 	<div
 		class="backdrop"
-		style:--tint={photo.color}
+		style:--tint={activePhoto.color}
 		{@attach attachBackdrop}
-		{@attach syncRootTint(photo.color)}
+		{@attach syncRootTint(activePhoto.color)}
 	></div>
 
 	<!-- Drag sideways to page and down to close, pinch or double-tap to zoom; the buttons and arrow
@@ -283,13 +293,21 @@
 	</div>
 
 	<ViewerCaption
-		{photo}
-		{index}
+		{trip}
+		photo={activePhoto}
+		index={targetPage}
+		{initialIndex}
 		totalCount={trip.photos.length}
-		prevHref={prev ? photoHref(prev.id) : undefined}
-		nextHref={next ? photoHref(next.id) : undefined}
+		prevHref={activePrev ? photoHref(activePrev.id) : undefined}
+		nextHref={activeNext ? photoHref(activeNext.id) : undefined}
 		driftDirection={captionDriftDirection}
+		{pager}
 		isOpening={Boolean(openedFromGrid)}
+		{isScrubbing}
+		onScrubStart={handleScrubStart}
+		onScrubbingChange={(scrubbing) => {
+			isScrubbing = scrubbing;
+		}}
 		bind:asideEl
 	/>
 </div>
@@ -305,7 +323,7 @@
 		left: 0;
 		width: 100vw; /* also cover the scrollbar gutter */
 		height: 100dvh;
-		z-index: 10;
+		z-index: 18; /* above the trip hero copy (16) and transition portal (15), below .back (20) */
 		display: grid;
 		grid-template-columns: 1fr 360px;
 		overscroll-behavior: none;

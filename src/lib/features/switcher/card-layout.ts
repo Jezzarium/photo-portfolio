@@ -17,6 +17,7 @@ export interface StageFeel {
 /** Computed visual pose for a single switcher card and its inner parallax image. */
 export interface CardPose {
 	visible: boolean;
+	focus: number;
 	translateX: number;
 	translateZ: number;
 	rotateY: number;
@@ -33,6 +34,7 @@ export interface InitialCardStyle {
 	opacity: number;
 	filter: string | undefined;
 	zIndex: number;
+	focus: number;
 }
 
 /** Computed horizontal slide pose for a portfolio's attached title & tagline block. */
@@ -145,6 +147,7 @@ export function computeCardPose(
 	if (opacity <= CARD_FALLOFF.visibilityThreshold) {
 		return {
 			visible: false,
+			focus: 0,
 			translateX: 0,
 			translateZ: 0,
 			rotateY: 0,
@@ -156,6 +159,7 @@ export function computeCardPose(
 		};
 	}
 
+	const focus = Math.max(0, 1 - distanceFromCenter);
 	const stepPx = cardWidth * feel.spacing;
 	const clampedOuter = Math.min(outerDistance, CARD_FALLOFF.maxOuterCards);
 	const direction = Math.sign(offsetFromCenter);
@@ -180,6 +184,7 @@ export function computeCardPose(
 
 	return {
 		visible: true,
+		focus,
 		translateX,
 		translateZ,
 		rotateY,
@@ -201,6 +206,7 @@ export function applyCardPose(
 		cardEl.style.opacity = '0';
 		cardEl.style.visibility = 'hidden';
 		cardEl.style.pointerEvents = 'none';
+		cardEl.style.setProperty('--card-focus', '0');
 		return;
 	}
 
@@ -211,9 +217,25 @@ export function applyCardPose(
 	cardEl.style.filter =
 		pose.blur < CARD_FALLOFF.blurClearThreshold ? '' : `blur(${pose.blur.toFixed(2)}px)`;
 	cardEl.style.zIndex = String(pose.zIndex);
+	cardEl.style.setProperty('--card-focus', pose.focus.toFixed(3));
 
 	if (mediaEl) {
 		mediaEl.style.transform = `translate3d(${pose.mediaParallaxX.toFixed(2)}px, 0px, 0px) scale(${CARD_FALLOFF.mediaZoomScale})`;
+	}
+}
+
+/** Clears all inline desktop carousel styles so responsive vertical feed CSS takes over cleanly. */
+export function clearCardPose(cardEl: HTMLElement, mediaEl: HTMLElement | null): void {
+	cardEl.style.visibility = '';
+	cardEl.style.pointerEvents = '';
+	cardEl.style.transform = '';
+	cardEl.style.opacity = '';
+	cardEl.style.filter = '';
+	cardEl.style.zIndex = '';
+	cardEl.style.removeProperty('--card-focus');
+
+	if (mediaEl) {
+		mediaEl.style.transform = '';
 	}
 }
 
@@ -232,7 +254,8 @@ export function computeInitialCardStyle(index: number, initialIndex: number): In
 			: `translate3d(${offset * INITIAL_CARD_STEP_PX}px, 0px, -${INITIAL_SIDE_DEPTH_PX}px) rotateY(${offset > 0 ? -INITIAL_SIDE_TILT_DEG : INITIAL_SIDE_TILT_DEG}deg) scale(${INITIAL_SIDE_SCALE})`,
 		opacity: isCentered ? 1 : distance === 1 ? INITIAL_SIDE_OPACITY : 0,
 		filter: isCentered ? undefined : `blur(${INITIAL_SIDE_BLUR_PX}px)`,
-		zIndex: CARD_FALLOFF.baseZIndex - distance * CARD_FALLOFF.zIndexStep
+		zIndex: CARD_FALLOFF.baseZIndex - distance * CARD_FALLOFF.zIndexStep,
+		focus: isCentered ? 1 : 0
 	};
 }
 
@@ -277,21 +300,6 @@ export function applyDetailsPose(detailsEl: HTMLElement, pose: DetailsPose): voi
 	detailsEl.style.pointerEvents = '';
 	detailsEl.style.transform = `translate3d(${pose.translateX.toFixed(2)}px, 0px, 0px)`;
 	detailsEl.style.opacity = pose.opacity.toFixed(3);
-}
-
-/** Pins a details block centered and static (used while dragging the bottom scrubber filmstrip). */
-export function applyPinnedDetailsPose(detailsEl: HTMLElement, isActive: boolean): void {
-	if (!isActive) {
-		detailsEl.style.opacity = '0';
-		detailsEl.style.visibility = 'hidden';
-		detailsEl.style.pointerEvents = 'none';
-		return;
-	}
-
-	detailsEl.style.visibility = 'visible';
-	detailsEl.style.pointerEvents = '';
-	detailsEl.style.transform = 'translate3d(0px, 0px, 0px)';
-	detailsEl.style.opacity = '1';
 }
 
 /** Computes static SSR/initial-paint styles for each portfolio's sliding metadata block. */

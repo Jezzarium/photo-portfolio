@@ -7,7 +7,7 @@
 	} from '#lib/features/portfolio-transition/transition.ts';
 	import font from '#lib/fonts/google-sans-latin.woff2?url';
 	import { prefersReducedMotion, springCSS } from '#lib/motion/physics.ts';
-	import { trackNavigationHistory } from '#lib/navigation/history.ts';
+	import { isSafari, navigateUp, trackNavigationHistory } from '#lib/navigation/history.ts';
 	import '../app.css';
 
 	let { children } = $props();
@@ -30,6 +30,22 @@
 			document.documentElement.classList.toggle('home', home);
 			return () => document.documentElement.classList.remove('home');
 		};
+	}
+
+	function handleBackClick(event: MouseEvent) {
+		if (
+			isSafari() ||
+			event.defaultPrevented ||
+			event.button !== 0 ||
+			event.metaKey ||
+			event.ctrlKey ||
+			event.shiftKey ||
+			event.altKey
+		) {
+			return;
+		}
+		event.preventDefault();
+		navigateUp(up, { reset: !page.params.photo });
 	}
 
 	// Moving between the home switcher and a portfolio runs a shared-element cover flight.
@@ -94,6 +110,7 @@
 		class="round-button back"
 		href={up}
 		data-sveltekit-reset={page.params.photo ? 'false' : null}
+		onclick={handleBackClick}
 		aria-label={page.params.photo ? 'Close' : 'All trips'}
 	>
 		<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>

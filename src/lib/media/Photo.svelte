@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { HTMLImgAttributes } from 'svelte/elements';
+	import type { Photo, Trip } from '../content/types.ts';
 	import { blurred, fallback, srcset } from './images.ts';
-	import type { Photo, Trip } from './content/types.ts';
 
 	/**
 	 * A photo that shows its blurred placeholder (with a soft light sweep) until the
@@ -20,6 +20,7 @@
 		class: className = '',
 		style = '',
 		eager = false,
+		sweep = true,
 		preview,
 		...rest
 	}: {
@@ -29,25 +30,21 @@
 		class?: string;
 		style?: string;
 		eager?: boolean;
+		sweep?: boolean;
 		preview?: string;
 	} & Omit<HTMLImgAttributes, 'src' | 'srcset' | 'sizes' | 'class' | 'style'> = $props();
 
-	let img: HTMLImageElement;
+	let placeholderBackground = $derived(preview ? `url("${preview}")` : blurred(photo));
 
-	// In case an image somehow finished before the listener could see it.
-	$effect(() => {
+	// In case an image somehow finished before the global load listener could see it.
+	function markLoadedIfComplete(img: HTMLImageElement) {
 		if (img.complete && img.naturalWidth) img.setAttribute('data-loaded', '');
-	});
+	}
 </script>
 
-<span
-	class="photo {className}"
-	{style}
-	style:background-color={photo.color}
-	style:background-image={preview ? `url("${preview}")` : blurred(photo)}
->
+<span class={['photo', className]} {style} style:background-color={photo.color}>
 	<img
-		bind:this={img}
+		{@attach markLoadedIfComplete}
 		src={fallback(trip, photo)}
 		srcset={srcset(trip, photo)}
 		{sizes}
@@ -59,8 +56,15 @@
 		alt={photo.title}
 		{...rest}
 	/>
-	{#if !preview}
-		<span class="sweep"></span>
+	{#if placeholderBackground}
+		<span
+			class="placeholder"
+			style:background-image={placeholderBackground}
+			aria-hidden="true"
+		></span>
+	{/if}
+	{#if !preview && sweep && eager}
+		<span class="sweep" aria-hidden="true"></span>
 	{/if}
 </span>
 
@@ -69,12 +73,12 @@
 		position: relative;
 		display: block;
 		overflow: hidden;
-		background-size: cover;
-		background-position: center;
+		isolation: isolate;
 	}
 
 	img {
 		position: relative;
+		z-index: 1;
 		display: block;
 		width: 100%;
 		height: 100%;
@@ -82,17 +86,39 @@
 		transition: opacity 500ms ease;
 	}
 
+	.placeholder {
+		position: absolute;
+		inset: 0;
+		z-index: 0;
+		background-size: cover;
+		background-position: center;
+		pointer-events: none;
+	}
+
 	/* Without JS the image is simply shown; with JS it waits to fade in over the placeholder. */
 	:global(.js) img:not([data-loaded]) {
 		opacity: 0;
 	}
 
-	/* A soft band of light drifting across the placeholder while the image loads. Only
+	/* Drop the placeholder completely once the image finishes fading in so zooming/transforming
+	   never re-rasterises a hidden layer behind the opaque photo. */
+	img[data-loaded] ~ .placeholder {
+		display: none;
+		transition: display 500ms allow-discrete;
+	}
+
+	/* A soft band of light drifting across the placeholder while an eager image loads. Only
 	   `transform` animates, so it stays on the compositor. Staggered by the grid's --i. */
 	.sweep {
 		position: absolute;
 		inset: 0;
-		background: linear-gradient(100deg, transparent 30%, rgb(255 255 255 / 0.16) 50%, transparent 70%);
+		z-index: 2;
+		background: linear-gradient(
+			100deg,
+			transparent 30%,
+			rgb(255 255 255 / 0.16) 50%,
+			transparent 70%
+		);
 		transform: translateX(-100%);
 		animation: sweep 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 		animation-delay: calc(var(--i, 0) * 70ms);
@@ -101,7 +127,7 @@
 
 	/* Once the image is in, the sweep fades out and then goes for good (display: none stops its
 	   animation and drops its layer). Without JS there's no fade-in to wait for, so no sweep. */
-	img[data-loaded] + .sweep {
+	img[data-loaded] ~ .sweep {
 		opacity: 0;
 		display: none;
 		transition:
@@ -109,7 +135,8 @@
 			display 300ms allow-discrete;
 	}
 
-	:global(html:not(.js)) .sweep {
+	:global(html:not(.js)) .sweep,
+	:global(html:not(.js)) .placeholder {
 		display: none;
 	}
 

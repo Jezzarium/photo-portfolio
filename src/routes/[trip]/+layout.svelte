@@ -1,170 +1,136 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { onNavigate, preloadCode } from '$app/navigation';
+	import { onDestroy, onMount } from 'svelte';
+	import { afterNavigate, onNavigate, preloadCode } from '$app/navigation';
 	import { page } from '$app/state';
-	import Photo from '#lib/Photo.svelte';
-	import { hero, opened, thumb } from '#lib/hero.svelte.ts';
-	import { preload, ratio, sizes, srcset } from '#lib/images.ts';
+	import { getCoverPhoto } from '#lib/content/types.ts';
+	import {
+		findThumbnailElement,
+		GalleryHandoff,
+		setGalleryHandoff
+	} from '#lib/features/gallery/handoff.svelte.ts';
+	import PhotoGrid from '#lib/features/gallery/PhotoGrid.svelte';
+	import TripHeroBanner from '#lib/features/gallery/TripHeroBanner.svelte';
+	import {
+		finishOpenPortfolio,
+		getPendingOpenSrc,
+		hasPendingFlight
+	} from '#lib/features/portfolio-transition/transition.ts';
+
+	/** Fallback delay (ms) to preload viewer code on browsers without `requestIdleCallback` (Safari). */
+	const IDLE_PRELOAD_FALLBACK_MS = 200;
 
 	let { data, children } = $props();
 	let trip = $derived(data.trip);
+	let cover = $derived(getCoverPhoto(trip));
+	let isPhotoRouteOpen = $derived(Boolean(page.params.photo));
 
-	// Opening a photo from the grid: tell the viewer to fly it in from its thumbnail.
+	const handoff = setGalleryHandoff(new GalleryHandoff());
+
+	// Synchronously hold the banner/copy/grid before first paint when arriving from the switcher
+	// so the empty hero frame never flashes behind the expanding cover portal. Writable $derived
+	// resets automatically if navigating to a different trip while still letting transition callbacks clear them.
+	let awaitingBanner = $derived(hasPendingFlight('open', trip.slug));
+	let awaitingEntrance = $derived(hasPendingFlight('open', trip.slug));
+	let heroPreview = $derived(getPendingOpenSrc(trip.slug));
+
+	let bannerEl = $state<HTMLElement | undefined>();
+	let bannerCopyEl = $state<HTMLElement | undefined>();
+	let gridEl = $state<HTMLUListElement | undefined>();
+
+	// Opening a photo from the grid: hand its loaded thumbnail to the viewer for the hero flight.
 	onNavigate(({ from, to }) => {
-		const id = to?.params?.photo;
-		if (!id || from?.params?.photo || to?.params?.trip !== trip.slug) return;
-		const img = thumb(id)?.querySelector('img');
-		opened.id = id;
-		opened.preview = img?.complete && img.naturalWidth ? img.currentSrc : undefined;
+		const targetPhotoId = to?.params?.photo;
+		if (!targetPhotoId || from?.params?.photo || to?.params?.trip !== trip.slug) return;
+		const thumbImg = findThumbnailElement(targetPhotoId)?.querySelector('img');
+		const loadedPreviewSrc =
+			thumbImg?.complete && thumbImg.naturalWidth ? thumbImg.currentSrc : undefined;
+		handoff.setOpenedPhoto(targetPhotoId, loadedPreviewSrc);
 	});
 
-	// The viewer's code (and anime.js with it) stays out of the page's first load, but is fetched
-	// once the page has finished loading and the browser is idle, so opening a photo never waits on it.
+	// Run the shared-element cover expansion + staggered grid cascade whenever a trip mounts or changes.
+	let lastAnimatedSlug: string | undefined;
+	let transitionGeneration = 0;
+	let cleanupTransition: (() => void) | undefined;
+
+	afterNavigate(() => {
+		const slug = trip.slug;
+		if (slug === lastAnimatedSlug || !bannerEl || !bannerCopyEl || !gridEl) return;
+
+		lastAnimatedSlug = slug;
+		cleanupTransition?.();
+		cleanupTransition = undefined;
+
+		const generation = ++transitionGeneration;
+		const gridItems = [...gridEl.querySelectorAll<HTMLElement>('li')];
+
+		finishOpenPortfolio({
+			slug,
+			bannerEl,
+			bannerCopyEl,
+			gridItems,
+			onFlightStart: () => {
+				if (generation === transitionGeneration) awaitingEntrance = false;
+			},
+			onBannerReveal: () => {
+				if (generation === transitionGeneration) awaitingBanner = false;
+			}
+		}).then((cleanup) => {
+			if (generation !== transitionGeneration) {
+				cleanup();
+				return;
+			}
+			cleanupTransition = cleanup;
+		});
+	});
+
+	onDestroy(() => {
+		transitionGeneration++;
+		cleanupTransition?.();
+		cleanupTransition = undefined;
+	});
+
+	// Keep the viewer's code out of initial load, then preload it once the browser is idle so
+	// opening a photo never waits on network round-trips.
 	onMount(() => {
-		const fetchViewer = () => preloadCode('/[trip]/[photo]');
-		// Safari has no requestIdleCallback.
-		let cancel: (() => void) | undefined;
-		const idle = () => {
+		const preloadViewerRoute = () => preloadCode('/[trip]/[photo]');
+		let cancelScheduledPreload: (() => void) | undefined;
+
+		const scheduleWhenIdle = () => {
 			if ('requestIdleCallback' in window) {
-				const id = requestIdleCallback(fetchViewer);
-				cancel = () => cancelIdleCallback(id);
+				const idleId = requestIdleCallback(preloadViewerRoute);
+				cancelScheduledPreload = () => cancelIdleCallback(idleId);
 			} else {
-				const id = setTimeout(fetchViewer, 200);
-				cancel = () => clearTimeout(id);
+				const timeoutId = setTimeout(preloadViewerRoute, IDLE_PRELOAD_FALLBACK_MS);
+				cancelScheduledPreload = () => clearTimeout(timeoutId);
 			}
 		};
-		if (document.readyState === 'complete') idle();
-		else addEventListener('load', idle, { once: true });
+
+		if (document.readyState === 'complete') scheduleWhenIdle();
+		else addEventListener('load', scheduleWhenIdle, { once: true });
+
 		return () => {
-			removeEventListener('load', idle);
-			cancel?.();
-			clearTimeout(intent);
+			removeEventListener('load', scheduleWhenIdle);
+			cancelScheduledPreload?.();
 		};
 	});
-
-	/* Hovering a thumbnail gets its full-size image ready for opening. With a mouse, only once the
-	   pointer settles on it: running it over the grid shouldn't queue up a download for every photo
-	   it crosses, while the thumbnails themselves are still loading. A touch goes straight ahead,
-	   since it's about to open. */
-	let intent: ReturnType<typeof setTimeout> | undefined;
-
-	function hover(e: PointerEvent, photo: (typeof trip.photos)[number]) {
-		clearTimeout(intent);
-		const go = () => preload(srcset(trip, photo), sizes.viewer(photo));
-		if (e.pointerType === 'mouse') intent = setTimeout(go, 80);
-		else go();
-	}
 </script>
 
 <svelte:head>
 	<title>{trip.name} — Photographs</title>
 </svelte:head>
 
-<header>
-	<h1>{trip.name}</h1>
-	<p>{trip.year} · {trip.photos.length} {trip.photos.length === 1 ? 'photo' : 'photos'}</p>
-</header>
+<div inert={isPhotoRouteOpen}>
+	<TripHeroBanner
+		{trip}
+		{cover}
+		{awaitingBanner}
+		{awaitingEntrance}
+		{heroPreview}
+		bind:bannerEl
+		bind:bannerCopyEl
+	/>
 
-<!-- The grid stays mounted while a photo is open, so closing it keeps the scroll position. The
-     first few thumbnails load first, unless a photo is open over them (landing on its link). -->
-<ul class="grid">
-	{#each trip.photos as photo, i (photo.id)}
-		{@const flying = hero.hidden === photo.id}
-		<li style:--ar={ratio(photo)} style:--i={Math.min(i, 12)} class="enter" data-thumb={photo.id}>
-			<a
-				href="/{trip.slug}/{photo.id}"
-				data-sveltekit-reset="false"
-				onpointerenter={(e) => hover(e, photo)}
-				onpointerleave={() => clearTimeout(intent)}
-			>
-				<Photo
-					class="thumb {flying ? 'flying' : ''}"
-					{trip}
-					{photo}
-					sizes={sizes.thumb(photo)}
-					eager={i < 6 || flying}
-					fetchpriority={i < 4 && !page.params.photo ? 'high' : undefined}
-				/>
-				<span>{photo.title}</span>
-			</a>
-		</li>
-	{/each}
-</ul>
+	<PhotoGrid {trip} {awaitingEntrance} {isPhotoRouteOpen} bind:gridEl />
+</div>
 
 {@render children()}
-
-<style>
-	/* Leaves room for the floating back button. */
-	header {
-		margin: 56px 0 32px;
-	}
-
-	h1 {
-		font-size: clamp(28px, 4vw, 40px);
-		line-height: 1.1;
-		letter-spacing: -0.01em;
-		width: fit-content;
-	}
-
-	header p {
-		margin-top: 6px;
-		color: var(--muted);
-		font-size: 13px;
-	}
-
-	/* Justified rows: items grow in proportion to their aspect ratio, so every
-	   photo in a row ends up the same height. Pure CSS, no layout script. */
-	.grid {
-		--row: 300px;
-		display: flex;
-		flex-wrap: wrap;
-		gap: 32px 12px;
-		margin: 0;
-		padding: 0;
-		list-style: none;
-	}
-
-	.grid::after {
-		content: '';
-		flex: 999 1 0;
-	}
-
-	li {
-		flex: var(--ar) 1 calc(var(--ar) * var(--row));
-		min-width: 0;
-	}
-
-	/* Backwards only: hidden until its turn, and nothing left applied once it's done. */
-	li.enter {
-		animation: rise var(--spring-ui-duration) var(--spring-ui) backwards;
-		animation-delay: calc(var(--i) * 30ms);
-	}
-
-	.grid :global(.thumb) {
-		aspect-ratio: var(--ar);
-	}
-
-	/* The photo itself is flying to or from here. */
-	.grid :global(.thumb.flying) {
-		visibility: hidden;
-	}
-
-	span {
-		display: block;
-		margin-top: 8px;
-		font-size: 13px;
-		color: var(--muted);
-		transition: color 150ms ease;
-	}
-
-	a:hover span {
-		color: var(--fg);
-	}
-
-	@media (max-width: 640px) {
-		.grid {
-			--row: 180px;
-			gap: 24px 8px;
-		}
-	}
-</style>

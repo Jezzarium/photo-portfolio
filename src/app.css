@@ -55,35 +55,65 @@
 }
 
 html {
-	background: var(--bg);
+	background-color: var(--bg);
 	color: var(--fg);
 	font: 15px/1.5 var(--font);
 	-webkit-font-smoothing: antialiased;
+	-webkit-text-size-adjust: 100%;
+	text-size-adjust: 100%;
 	scrollbar-gutter: stable;
+}
+
+/* Home portfolio switcher fills one clean viewport on desktop, while scrolling naturally on mobile
+   or short landscape viewports where the fixed-height carousel chrome would clip. */
+@media (min-width: 721px) and (min-height: 481px) {
+	html.home {
+		overflow: hidden;
+		scrollbar-gutter: auto;
+	}
+
+	html.home body {
+		height: 100vh;
+		height: 100dvh;
+		overflow: hidden;
+	}
 }
 
 /* While the viewer is open. The scrollbar gutter stays reserved so the page doesn't shift, and
    it's painted with the root background, so that takes the viewer's backdrop colour (set by the
-   viewer, along with --veil while swiping down to close). */
+   viewer, along with --veil while swiping down to close).
+   Keep `overflow: hidden` off `body`: applying it to both `html` and `body` blocks programmatic
+   `window.scrollTo()` on iOS Safari when the viewer scrolls the grid beneath it while paging. */
 html.locked {
 	overflow: hidden;
-	background: color-mix(in oklab, var(--tint, var(--bg)) calc(14% * var(--veil, 1)), var(--bg));
-	transition: background-color 300ms ease;
+	background-color: color-mix(in oklab, var(--tint, var(--bg)) calc(14% * var(--veil, 1)), var(--bg));
+}
+
+html.locked body {
+	background-color: inherit;
 }
 
 /* A gallery, not a document: no text selection, image dragging or long-press menus.
-   At least a screen tall, so the footer sits at the bottom even when there isn't much above it
-   (main grows to fill the rest). svh rather than dvh, so it doesn't reflow as mobile toolbars
-   show and hide. */
+   Explicit background-color on body so iOS Safari's floating Liquid Glass top/bottom chrome
+   samples the exact page background instead of falling back to white/black. */
 body {
 	display: flex;
 	flex-direction: column;
 	min-height: 100vh;
-	min-height: 100svh;
+	min-height: 100dvh;
 	margin: 0;
+	background-color: #edece9;
+	background-color: var(--bg);
 	-webkit-user-select: none;
 	user-select: none;
 	-webkit-touch-callout: none;
+}
+
+@media (prefers-color-scheme: dark) {
+	body {
+		background-color: #0e0e0e;
+		background-color: var(--bg);
+	}
 }
 
 img,
@@ -111,9 +141,9 @@ p {
 	height: 40px;
 	border-radius: 50%;
 	color: var(--fg);
-	background: color-mix(in oklab, var(--button) 72%, transparent);
-	backdrop-filter: blur(16px) saturate(1.6);
-	-webkit-backdrop-filter: blur(16px) saturate(1.6);
+	background: color-mix(in oklab, var(--button) 78%, transparent);
+	backdrop-filter: blur(10px) saturate(1.4);
+	-webkit-backdrop-filter: blur(10px) saturate(1.4);
 	box-shadow: 0 0 0 0.5px color-mix(in oklab, var(--fg) 14%, transparent);
 	-webkit-tap-highlight-color: transparent;
 	/* Lets go with a little bounce. */

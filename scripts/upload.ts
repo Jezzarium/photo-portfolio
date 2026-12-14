@@ -16,7 +16,7 @@ import { basename, extname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import sharp, { type Metadata, type Sharp } from 'sharp';
 import type { Photo, Trip } from '../src/lib/content/types.ts';
-import { ORIGIN, file, widths } from '../src/lib/images.ts';
+import { ORIGIN, file, widths } from '../src/lib/media/images.ts';
 
 const BUCKET = 'portfolio';
 const PREFIX = 'photos';

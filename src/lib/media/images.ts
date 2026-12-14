@@ -31,7 +31,6 @@ export function src(trip: Trip, photo: Photo, width: number): string {
 
 /** The plain `src` fallback: 960px wide, or the largest available width below that. */
 export function fallback(trip: Trip, photo: Photo): string {
-	if (photo.src) return photo.src;
 	const fallbackWidth = widths(photo)
 		.filter((width) => width <= FALLBACK_MAX_WIDTH)
 		.at(-1)!;
@@ -40,7 +39,6 @@ export function fallback(trip: Trip, photo: Photo): string {
 
 /** Responsive `srcset` attribute listing every generated width for `photo`. */
 export function srcset(trip: Trip, photo: Photo): string {
-	if (photo.src) return `${photo.src} ${photo.width}w`;
 	return widths(photo)
 		.map((width) => `${src(trip, photo, width)} ${width}w`)
 		.join(', ');

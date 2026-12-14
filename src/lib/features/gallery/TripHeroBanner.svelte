@@ -62,9 +62,6 @@
 			<span>{trip.year}</span>
 			<span aria-hidden="true">·</span>
 			<span>{trip.photos.length} {trip.photos.length === 1 ? 'photo' : 'photos'}</span>
-			{#if trip.isPlaceholder}
-				<span class="hero-badge">Placeholder</span>
-			{/if}
 		</div>
 		<h1>{trip.name}</h1>
 		{#if trip.tagline}
@@ -139,15 +136,6 @@
 		letter-spacing: 0.02em;
 		color: rgb(255 255 255 / 0.82);
 		font-variant-numeric: tabular-nums;
-	}
-
-	.hero-badge {
-		font-size: 10px;
-		letter-spacing: 0.05em;
-		text-transform: uppercase;
-		padding: 2px 8px;
-		border-radius: 999px;
-		background: rgb(0 0 0 / 0.32);
 	}
 
 	h1 {

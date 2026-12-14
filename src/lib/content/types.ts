@@ -11,8 +11,6 @@ export interface Photo {
 	placeholder?: string;
 	/** Has an HDR gain map, so it is served as gain-map JPEGs instead of AVIF. */
 	hdr?: boolean;
-	/** Optional direct URL for local placeholder photos (bypasses R2). */
-	src?: string;
 }
 
 export interface Trip {
@@ -24,8 +22,6 @@ export interface Trip {
 	photos: Photo[];
 	/** Optional short editorial subtitle shown in the portfolio switcher. */
 	tagline?: string;
-	/** Marks local placeholder portfolios added for designing the multi-portfolio switcher. */
-	isPlaceholder?: boolean;
 }
 
 /** Returns the trip's designated cover photo, falling back to its first photo if unset or missing. */

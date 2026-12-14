@@ -52,8 +52,7 @@ src/
 └── lib/
     ├── content/                     # Portfolio data model & manifest fetching
     │   ├── types.ts                 # Photo, Trip, getCoverPhoto()
-    │   ├── index.ts                 # Fetches & caches R2 manifest.json, merges local placeholders
-    │   └── placeholders.ts          # Local placeholder trips for multi-portfolio development
+    │   └── index.ts                 # Fetches & caches R2 manifest.json
     │
     ├── media/                       # Responsive image URLs & progressive rendering
     │   ├── images.ts                # R2 URLs, srcset, layout-matched sizes, SVG blur-up, preloading
@@ -114,7 +113,7 @@ Shared primitives under `lib/motion/`, `lib/media/`, `lib/content/`, and `lib/na
 ## 3. Data & Image Pipeline
 
 1. **Uploading (`scripts/upload.ts`)**: Processes a local trip folder (`trips/<slug>/` + `trip.json`), generates responsive widths (`[480, 960, 1600, 2400]`) as AVIF (or gain-map JPEGs for HDR photos), computes a dominant color and ~12 px blurred placeholder data URI, strips EXIF/GPS metadata, uploads assets to Cloudflare R2, and updates `manifest.json`.
-2. **Loading (`src/lib/content/index.ts`)**: `src/routes/+layout.server.ts` calls `getTrips()`, which fetches `manifest.json` from R2 (cached per server instance for 60 s) and appends any non-overlapping local placeholder trips.
+2. **Loading (`src/lib/content/index.ts`)**: `src/routes/+layout.server.ts` calls `getTrips()`, which fetches `manifest.json` from R2 (cached per server instance for 60 s).
 3. **Rendering (`src/lib/media/Photo.svelte` & `images.ts`)**:
    - `images.ts` builds `srcset`, `fallback` (`<= 960w`), layout-accurate `sizes` (`card`, `thumb`, `viewer`), and an inline SVG Gaussian-blur background (`blurred()`) so blur rasterizes once instead of costing GPU work every frame.
    - `Photo.svelte` displays the dominant color + blurred placeholder (or an already-loaded `preview` thumbnail during transitions) with a CSS shimmer sweep. A lightweight listener in `src/app.html` sets `data-loaded` on images as they arrive so fade-ins happen in pure CSS without waking Svelte.

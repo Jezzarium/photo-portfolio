@@ -392,9 +392,6 @@
 							<div class="mobile-caption-copy">
 								<div class="mobile-caption-head">
 									<h2 class="mobile-caption-title">{trip.name}</h2>
-									{#if trip.isPlaceholder}
-										<span class="placeholder-tag">Placeholder</span>
-									{/if}
 								</div>
 								<p class="mobile-caption-meta">
 									<span>{trip.year}</span>
@@ -434,9 +431,6 @@
 							<h2 class="details-title">{trip.name}</h2>
 							<span class="dot" aria-hidden="true">·</span>
 							<span class="details-meta">{trip.year}</span>
-							{#if trip.isPlaceholder}
-								<span class="placeholder-tag">Placeholder</span>
-							{/if}
 						</div>
 						{#if trip.tagline}
 							<p class="tagline">{trip.tagline}</p>
@@ -826,17 +820,6 @@
 		font-size: 14px;
 		color: var(--muted);
 		font-variant-numeric: tabular-nums;
-	}
-
-	.placeholder-tag {
-		font-size: 11px;
-		letter-spacing: 0.04em;
-		text-transform: uppercase;
-		color: var(--muted);
-		padding: 2px 8px;
-		border-radius: 999px;
-		background: color-mix(in oklab, var(--fg) 7%, transparent);
-		align-self: center;
 	}
 
 	.tagline {

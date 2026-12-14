@@ -10,7 +10,8 @@
 	} from '#lib/features/portfolio-transition/transition.ts';
 	import Photo from '#lib/media/Photo.svelte';
 	import { sizes } from '#lib/media/images.ts';
-	import { computeInitialCardStyle } from './card-layout.ts';
+	import PortfolioScrubber from './PortfolioScrubber.svelte';
+	import { computeInitialCardStyle, computeInitialDetailsStyle } from './card-layout.ts';
 	import {
 		getRememberedIndex,
 		mountSwitcher,
@@ -40,7 +41,7 @@
 	let stageEl: HTMLElement | undefined;
 	const cardEls: HTMLElement[] = [];
 
-	let controller: SwitcherController | undefined;
+	let controller = $state.raw<SwitcherController | undefined>(undefined);
 
 	let activeTrip = $derived(trips[activeIndex] ?? trips[0]);
 	let activeCover = $derived(activeTrip ? getCoverPhoto(activeTrip) : undefined);
@@ -80,9 +81,10 @@
 			if (cardCount === 0) return;
 
 			const stage = root.querySelector<HTMLElement>('.switcher-stage');
-			const details = root.querySelector<HTMLElement>('.switcher-details:not(.sizer)');
+			const detailsSlot = root.querySelector<HTMLElement>('.switcher-details-slot');
+			const detailItems = Array.from(root.querySelectorAll<HTMLElement>('.switcher-details'));
 			const cards = Array.from(root.querySelectorAll<HTMLElement>('.card'));
-			if (!stage || !details || cards.length === 0) return;
+			if (!stage || !detailsSlot || cards.length === 0) return;
 
 			const returning = hasPendingFlight('close');
 			const startIndex = untrack(() => activeIndex);
@@ -99,7 +101,8 @@
 			mountSwitcher({
 				root,
 				cards,
-				detailsEl: details,
+				detailsSlotEl: detailsSlot,
+				detailItems,
 				initialIndex: startIndex,
 				skipIntro: returning,
 				onActiveChange: (index) => {
@@ -225,16 +228,24 @@
 
 	{#if activeTrip}
 		<div class="switcher-footer">
+			<!-- Each portfolio's title & description sits in the same grid cell (reserving the
+			     tallest item's height) and slides horizontally 1:1 with its cover card above. -->
 			<div class="switcher-details-slot">
-				<!-- Reserve the tallest portfolio's metadata height so switching between trips
-				     with and without taglines (or wrapped lines) never resizes the stage. -->
-				{#each trips as trip (trip.slug)}
-					<div class="switcher-details sizer" aria-hidden="true">
+				{#each trips as trip, index (trip.slug)}
+					{@const isActive = index === activeIndex}
+					{@const initialDetails = computeInitialDetailsStyle(index, initialIndex)}
+					<div
+						class="switcher-details"
+						aria-hidden={isActive ? undefined : 'true'}
+						style:transform={initialDetails.transform}
+						style:opacity={initialDetails.opacity}
+						style:visibility={initialDetails.visibility}
+					>
 						<div class="details-head">
-							<span class="details-title">{trip.name}</span>
-							<span class="dot">·</span>
+							<h2 class="details-title">{trip.name}</h2>
+							<span class="dot" aria-hidden="true">·</span>
 							<span class="details-meta">{trip.year}</span>
-							<span class="dot">·</span>
+							<span class="dot" aria-hidden="true">·</span>
 							<span class="details-meta">{trip.photos.length} photos</span>
 							{#if trip.isPlaceholder}
 								<span class="placeholder-tag">Placeholder</span>
@@ -245,61 +256,51 @@
 						{/if}
 					</div>
 				{/each}
-
-				<div class="switcher-details">
-					<div class="details-head">
-						<h2 class="details-title">{activeTrip.name}</h2>
-						<span class="dot" aria-hidden="true">·</span>
-						<span class="details-meta">{activeTrip.year}</span>
-						<span class="dot" aria-hidden="true">·</span>
-						<span class="details-meta">{activeTrip.photos.length} photos</span>
-						{#if activeTrip.isPlaceholder}
-							<span class="placeholder-tag">Placeholder</span>
-						{/if}
-					</div>
-					{#if activeTrip.tagline}
-						<p class="tagline">{activeTrip.tagline}</p>
-					{/if}
-				</div>
 			</div>
 
 			<nav class="switcher-rail" aria-label="Choose portfolio">
-				<button
-					type="button"
-					class="round-button nav-btn"
-					disabled={activeIndex <= 0}
-					onclick={() => controller?.step(-1)}
-					aria-label="Previous portfolio"
-				>
-					<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
-				</button>
+				<div class="rail-desktop">
+					<button
+						type="button"
+						class="round-button nav-btn"
+						disabled={activeIndex <= 0}
+						onclick={() => controller?.step(-1)}
+						aria-label="Previous portfolio"
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
+					</button>
 
-				<ol class="dots">
-					{#each trips as trip, index (trip.slug)}
-						<li>
-							<button
-								type="button"
-								class={['dot-btn', { active: index === activeIndex }]}
-								aria-label={`${trip.name} (${trip.year})`}
-								aria-current={index === activeIndex ? 'true' : undefined}
-								title={`${trip.name} · ${trip.year}`}
-								onclick={() => controller?.goTo(index)}
-							>
-								<span class="dot-bar"></span>
-							</button>
-						</li>
-					{/each}
-				</ol>
+					<ol class="dots">
+						{#each trips as trip, index (trip.slug)}
+							<li>
+								<button
+									type="button"
+									class={['dot-btn', { active: index === activeIndex }]}
+									aria-label={`${trip.name} (${trip.year})`}
+									aria-current={index === activeIndex ? 'true' : undefined}
+									title={`${trip.name} · ${trip.year}`}
+									onclick={() => controller?.goTo(index)}
+								>
+									<span class="dot-bar"></span>
+								</button>
+							</li>
+						{/each}
+					</ol>
 
-				<button
-					type="button"
-					class="round-button nav-btn"
-					disabled={activeIndex >= trips.length - 1}
-					onclick={() => controller?.step(1)}
-					aria-label="Next portfolio"
-				>
-					<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg>
-				</button>
+					<button
+						type="button"
+						class="round-button nav-btn"
+						disabled={activeIndex >= trips.length - 1}
+						onclick={() => controller?.step(1)}
+						aria-label="Next portfolio"
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg>
+					</button>
+				</div>
+
+				<div class="rail-mobile">
+					<PortfolioScrubber {trips} {activeIndex} {initialIndex} {controller} />
+				</div>
 			</nav>
 		</div>
 	{/if}
@@ -455,6 +456,7 @@
 	.switcher-footer {
 		position: relative;
 		z-index: 2;
+		width: 100%;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
@@ -467,18 +469,27 @@
 		grid-template-columns: minmax(0, 1fr);
 		align-items: start;
 		justify-items: center;
-		width: 100%;
+		width: calc(100% + var(--gutter) * 2);
+		margin-inline: calc(var(--gutter) * -1);
+		padding-inline: var(--gutter);
+		box-sizing: border-box;
+		overflow: hidden;
+		-webkit-mask-image: linear-gradient(
+			to right,
+			transparent 0%,
+			#000 6%,
+			#000 94%,
+			transparent 100%
+		);
+		mask-image: linear-gradient(to right, transparent 0%, #000 6%, #000 94%, transparent 100%);
 	}
 
 	.switcher-details {
 		grid-area: 1 / 1;
-		max-width: 100%;
+		width: 100%;
+		max-width: min(100%, 34rem);
 		text-align: center;
-	}
-
-	.switcher-details.sizer {
-		visibility: hidden;
-		pointer-events: none;
+		will-change: transform, opacity;
 	}
 
 	.details-head {
@@ -520,8 +531,19 @@
 
 	.switcher-rail {
 		display: flex;
+		justify-content: center;
+		width: 100%;
+	}
+
+	.rail-desktop {
+		display: flex;
 		align-items: center;
 		gap: 14px;
+	}
+
+	.rail-mobile {
+		display: none;
+		width: 100%;
 	}
 
 	.nav-btn {
@@ -577,17 +599,19 @@
 
 	@media (max-width: 720px) {
 		.switcher-stage {
-			--stage-chrome: 196px;
+			--stage-chrome: 220px;
 		}
 
-		.nav-btn {
-			width: 40px;
-			height: 40px;
+		.switcher-footer {
+			gap: clamp(8px, 1.4vh, 12px);
 		}
 
-		.nav-btn svg {
-			width: 18px;
-			height: 18px;
+		.rail-desktop {
+			display: none;
+		}
+
+		.rail-mobile {
+			display: block;
 		}
 	}
 </style>

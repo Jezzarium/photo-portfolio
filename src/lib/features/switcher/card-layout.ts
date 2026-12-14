@@ -35,8 +35,32 @@ export interface InitialCardStyle {
 	zIndex: number;
 }
 
+/** Computed horizontal slide pose for a portfolio's attached title & tagline block. */
+export interface DetailsPose {
+	visible: boolean;
+	translateX: number;
+	opacity: number;
+}
+
+/** Initial inline style values applied to each details block during SSR before hydration. */
+export interface InitialDetailsStyle {
+	transform: string;
+	opacity: number;
+	visibility: 'visible' | 'hidden';
+}
+
 /** Default card width (px) used before the first DOM measurement completes. */
 export const DEFAULT_CARD_WIDTH_PX = 440;
+
+/** Falloff constants governing how attached portfolio metadata fades as it slides away from center. */
+export const DETAILS_FALLOFF = {
+	/** Distance (in card slots) over which a portfolio's title & tagline fade smoothly to 0. */
+	fadeSpan: 0.82,
+	/** Curve exponent for smooth crossfade without collisions between adjacent taglines. */
+	fadeExponent: 1.4,
+	/** Opacity below which a details item is hidden while keeping its grid row height reserved. */
+	visibilityThreshold: 0.004
+} as const;
 
 /**
  * Falloff curves governing how cards recede beyond the immediate neighbors (`|offset| > 1`).
@@ -209,5 +233,76 @@ export function computeInitialCardStyle(index: number, initialIndex: number): In
 		opacity: isCentered ? 1 : distance === 1 ? INITIAL_SIDE_OPACITY : 0,
 		filter: isCentered ? undefined : `blur(${INITIAL_SIDE_BLUR_PX}px)`,
 		zIndex: CARD_FALLOFF.baseZIndex - distance * CARD_FALLOFF.zIndexStep
+	};
+}
+
+/**
+ * Computes the horizontal slide offset and opacity for a portfolio's title & description block so
+ * it moves 1:1 with its card above (`offsetFromCenter * cardWidth * feel.spacing`).
+ */
+export function computeDetailsPose(
+	offsetFromCenter: number,
+	cardWidth: number,
+	feel: StageFeel
+): DetailsPose {
+	const distance = Math.abs(offsetFromCenter);
+	const fade = Math.max(0, 1 - distance / DETAILS_FALLOFF.fadeSpan);
+	const opacity = Math.pow(fade, DETAILS_FALLOFF.fadeExponent);
+
+	if (opacity <= DETAILS_FALLOFF.visibilityThreshold) {
+		return {
+			visible: false,
+			translateX: offsetFromCenter * cardWidth * feel.spacing,
+			opacity: 0
+		};
+	}
+
+	return {
+		visible: true,
+		translateX: offsetFromCenter * cardWidth * feel.spacing,
+		opacity
+	};
+}
+
+/** Applies a computed `DetailsPose` directly to a `.switcher-details` element without reflow. */
+export function applyDetailsPose(detailsEl: HTMLElement, pose: DetailsPose): void {
+	if (!pose.visible) {
+		detailsEl.style.opacity = '0';
+		detailsEl.style.visibility = 'hidden';
+		detailsEl.style.pointerEvents = 'none';
+		return;
+	}
+
+	detailsEl.style.visibility = 'visible';
+	detailsEl.style.pointerEvents = '';
+	detailsEl.style.transform = `translate3d(${pose.translateX.toFixed(2)}px, 0px, 0px)`;
+	detailsEl.style.opacity = pose.opacity.toFixed(3);
+}
+
+/** Pins a details block centered and static (used while dragging the bottom scrubber filmstrip). */
+export function applyPinnedDetailsPose(detailsEl: HTMLElement, isActive: boolean): void {
+	if (!isActive) {
+		detailsEl.style.opacity = '0';
+		detailsEl.style.visibility = 'hidden';
+		detailsEl.style.pointerEvents = 'none';
+		return;
+	}
+
+	detailsEl.style.visibility = 'visible';
+	detailsEl.style.pointerEvents = '';
+	detailsEl.style.transform = 'translate3d(0px, 0px, 0px)';
+	detailsEl.style.opacity = '1';
+}
+
+/** Computes static SSR/initial-paint styles for each portfolio's sliding metadata block. */
+export function computeInitialDetailsStyle(index: number, initialIndex: number): InitialDetailsStyle {
+	const offset = index - initialIndex;
+	const isCentered = offset === 0;
+	return {
+		transform: isCentered
+			? 'translate3d(0px, 0px, 0px)'
+			: `translate3d(${offset * INITIAL_CARD_STEP_PX}px, 0px, 0px)`,
+		opacity: isCentered ? 1 : 0,
+		visibility: isCentered ? 'visible' : 'hidden'
 	};
 }

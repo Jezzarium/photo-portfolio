@@ -80,6 +80,11 @@ export const sizes = {
 	viewer(photo: Photo): string {
 		const aspectRatio = ratio(photo).toFixed(3);
 		return `(min-width: 900px) min(calc(100vw - 440px), calc((100vh - 80px) * ${aspectRatio})), min(100vw, calc((100vh - 92px) * ${aspectRatio}))`;
+	},
+
+	/** Mobile portfolio scrubber filmstrip thumbnail (at most ~48px wide, so always pick smallest width). */
+	scrubber(): string {
+		return '64px';
 	}
 };
 

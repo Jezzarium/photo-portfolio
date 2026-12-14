@@ -156,6 +156,7 @@
 	}
 
 	footer {
+		flex-shrink: 0;
 		padding: 96px var(--gutter) 32px;
 		font-size: 13px;
 		color: var(--muted);

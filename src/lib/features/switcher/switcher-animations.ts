@@ -5,7 +5,10 @@ import { prefersReducedMotion } from '#lib/motion/physics.ts';
 import {
 	DEFAULT_CARD_WIDTH_PX,
 	applyCardPose,
+	applyDetailsPose,
+	applyPinnedDetailsPose,
 	computeCardPose,
+	computeDetailsPose,
 	rubberBandStripPosition,
 	type CardPose,
 	type StageFeel
@@ -15,8 +18,22 @@ import {
 const SNAP_EPSILON = 0.001;
 /** Short momentum projection window (seconds) on pointer drag release. */
 const MOMENTUM_THROW_SECONDS = 0.18;
-/** Cap on momentum projection (in cards) so throws land cleanly at most one neighbor away. */
+/** Cap on momentum projection (in cards) so single-card stage swipes land at most one neighbor away. */
 const MAX_MOMENTUM_THROW_CARDS = 0.85;
+/** Minimum release speed (cards/sec) on a single-card stage swipe to guarantee advancing 1 card. */
+const STAGE_FLICK_VELOCITY_CARDS_PER_SEC = 1.15;
+
+export interface ScrubOptions {
+	/** Keeps portfolio title & description pinned statically in center instead of sliding. */
+	pinDetails?: boolean;
+}
+
+export interface SettleOptions {
+	/** Overrides the default single-card throw cap (e.g. allowing multi-portfolio scrubber flicks). */
+	maxThrowCards?: number;
+	/** Keeps details pinned in center until this settle glide finishes (used on scrubber release). */
+	pinDetails?: boolean;
+}
 
 export interface SwitcherController {
 	/** Jump or glide to a portfolio index. */
@@ -24,9 +41,9 @@ export interface SwitcherController {
 	/** Step relative to the current target index (e.g. -1 or +1). */
 	step(delta: number): void;
 	/** Directly scrub the continuous position during pointer drag input. */
-	scrub(nextPosition: number): void;
+	scrub(nextPosition: number, options?: ScrubOptions): void;
 	/** Release pointer drag with optional velocity (in cards/sec) and glide to the target index. */
-	settle(velocityCardsPerSec?: number): void;
+	settle(velocityCardsPerSec?: number, options?: SettleOptions): void;
 	/** Current continuous position along the strip. */
 	getPosition(): number;
 	/** Currently active (nearest) integer index. */
@@ -48,7 +65,8 @@ export interface SwitcherController {
 export interface MountSwitcherOptions {
 	root: HTMLElement;
 	cards: HTMLElement[];
-	detailsEl: HTMLElement;
+	detailsSlotEl: HTMLElement;
+	detailItems: HTMLElement[];
 	initialIndex: number;
 	/** Skip the initial entrance timeline when arriving from a shared-element return flight. */
 	skipIntro?: boolean;
@@ -71,7 +89,7 @@ export function getRememberedIndex(count: number): number {
 export async function mountSwitcher(options: MountSwitcherOptions): Promise<SwitcherController> {
 	if (!isEditorReady()) await ensureEditor();
 
-	const { root, cards, detailsEl, onActiveChange, onPositionChange } = options;
+	const { root, cards, detailsSlotEl, detailItems, onActiveChange, onPositionChange } = options;
 	const cardCount = cards.length;
 	const cardMediaEls = cards.map((card) => card.querySelector<HTMLElement>('.card-media'));
 
@@ -94,9 +112,9 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 	const listeners = new Set<() => void>();
 
 	let glideAnim: JSAnimation | undefined;
-	let detailsAnim: JSAnimation | undefined;
 	let hoverAnim: JSAnimation | undefined;
 	let introTimeline: Timeline | undefined;
+	let pinDetails = false;
 
 	function notifyListeners(): void {
 		for (const listener of listeners) {
@@ -129,21 +147,31 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 			spacing
 		};
 
+		const nearestIndex = clampIndex(Math.round(currentPosition));
+
 		for (let index = 0; index < cardCount; index++) {
-			const pose = computeCardPose(index - currentPosition, cardWidth, feel);
+			const offset = index - currentPosition;
+			const pose = computeCardPose(offset, cardWidth, feel);
 			cardPoses[index] = pose;
 			applyCardPose(cards[index], cardMediaEls[index], pose);
+
+			const detailEl = detailItems[index];
+			if (detailEl) {
+				if (pinDetails) {
+					applyPinnedDetailsPose(detailEl, index === nearestIndex);
+				} else {
+					applyDetailsPose(detailEl, computeDetailsPose(offset, cardWidth, feel));
+				}
+			}
 		}
 
 		onPositionChange?.(currentPosition);
 		notifyListeners();
 
-		const nearestIndex = clampIndex(Math.round(currentPosition));
 		if (nearestIndex !== activeIndex) {
 			activeIndex = nearestIndex;
 			rememberedIndex = nearestIndex;
 			onActiveChange(nearestIndex);
-			animateDetailsSwap();
 		}
 	}
 
@@ -222,23 +250,12 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 		}
 	};
 
-	function animateDetailsSwap(): void {
-		if (destroyed || prefersReducedMotion()) return;
-		detailsAnim?.cancel();
-		detailsAnim = animate(detailsEl, {
-			id: 'Active details swap',
-			y: { from: 12, to: 0 },
-			opacity: { from: 0, to: 1 },
-			duration: 440,
-			ease: cubicBezier(0.22, 1, 0.36, 1)
-		});
-	}
-
-	function goTo(index: number, immediate = false): void {
+	function glideTo(index: number, immediate = false, keepPinned = false): void {
 		if (destroyed || cardCount === 0) return;
 		const clampedIndex = clampIndex(index);
 		if (
 			!immediate &&
+			keepPinned === pinDetails &&
 			clampedIndex === targetIndex &&
 			glideAnim &&
 			!glideAnim.completed &&
@@ -249,6 +266,7 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 		}
 		targetIndex = clampedIndex;
 		rememberedIndex = clampedIndex;
+		pinDetails = keepPinned;
 		glideAnim?.cancel();
 
 		if (
@@ -258,38 +276,63 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 		) {
 			currentPosition = clampedIndex;
 			renderCards();
+			pinDetails = false;
 			return;
 		}
 
-		glideAnim = animate(trackProxy, {
+		const anim = animate(trackProxy, {
 			id: 'Portfolio focus glide',
 			position: clampedIndex,
 			duration: 680,
-			ease: cubicBezier(0.22, 1, 0.36, 1)
+			ease: cubicBezier(0.22, 1, 0.36, 1),
+			onComplete: () => {
+				if (glideAnim === anim) {
+					pinDetails = false;
+				}
+			}
 		});
+		glideAnim = anim;
 		notifyListeners();
+	}
+
+	function goTo(index: number, immediate = false): void {
+		glideTo(index, immediate, false);
 	}
 
 	function step(delta: number): void {
 		goTo(targetIndex + delta);
 	}
 
-	function scrub(nextPosition: number): void {
+	function scrub(nextPosition: number, scrubOptions?: ScrubOptions): void {
 		if (destroyed || cardCount === 0) return;
 		glideAnim?.cancel();
+		pinDetails = Boolean(scrubOptions?.pinDetails);
 		currentPosition = rubberBandStripPosition(nextPosition, cardCount);
 		targetIndex = clampIndex(Math.round(currentPosition));
 		renderCards();
 	}
 
-	function settle(velocityCardsPerSec = 0): void {
+	function settle(velocityCardsPerSec = 0, settleOptions?: SettleOptions): void {
 		if (destroyed || cardCount === 0) return;
+		const maxThrow = settleOptions?.maxThrowCards ?? MAX_MOMENTUM_THROW_CARDS;
+		const keepPinned = Boolean(settleOptions?.pinDetails);
+		const isSingleCardStage = settleOptions?.maxThrowCards === undefined;
+
+		if (isSingleCardStage && Math.abs(velocityCardsPerSec) >= STAGE_FLICK_VELOCITY_CARDS_PER_SEC) {
+			const flickTarget =
+				velocityCardsPerSec > 0
+					? Math.floor(currentPosition) + 1
+					: Math.ceil(currentPosition) - 1;
+			glideTo(flickTarget, false, keepPinned);
+			return;
+		}
+
 		const momentumOffset = clamp(
 			velocityCardsPerSec * MOMENTUM_THROW_SECONDS,
-			-MAX_MOMENTUM_THROW_CARDS,
-			MAX_MOMENTUM_THROW_CARDS
+			-maxThrow,
+			maxThrow
 		);
-		goTo(Math.round(currentPosition + momentumOffset));
+		glideTo(Math.round(currentPosition + momentumOffset), false, keepPinned);
 	}
 
 	function hoverCard(frame: HTMLElement | null, entering: boolean): void {
@@ -357,7 +400,7 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 		introTimeline.label('Details in', 220);
 
 		introTimeline.add(
-			detailsEl,
+			detailsSlotEl,
 			{
 				id: 'Details reveal',
 				y: { from: 14, to: 0 },
@@ -406,7 +449,6 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 			destroyed = true;
 			listeners.clear();
 			glideAnim?.cancel();
-			detailsAnim?.cancel();
 			hoverAnim?.cancel();
 			introTimeline?.revert();
 			feelSetter?.revert();

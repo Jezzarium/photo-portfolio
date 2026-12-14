@@ -87,10 +87,8 @@ export function revealThumbnailInGrid(photoId: string, onAfterScroll?: () => voi
 	if (!thumbnailElement) return;
 
 	const thumbnailBox = thumbnailElement.getBoundingClientRect();
-	const maxScrollY = Math.max(
-		0,
-		document.body.offsetHeight - document.documentElement.clientHeight
-	);
+	const viewportHeight = Math.max(document.documentElement.clientHeight, window.innerHeight);
+	const maxScrollY = Math.max(0, document.body.offsetHeight - viewportHeight);
 	const desiredScrollY = Math.round(
 		clamp(
 			window.scrollY + thumbnailBox.top + thumbnailBox.height / 2 - window.innerHeight / 2,
@@ -101,6 +99,20 @@ export function revealThumbnailInGrid(photoId: string, onAfterScroll?: () => voi
 	if (desiredScrollY === Math.round(window.scrollY)) return;
 
 	window.scrollTo({ top: desiredScrollY, behavior: 'instant' });
+	if (Math.abs(window.scrollY - desiredScrollY) > 2) {
+		// Some WebKit / iOS Safari states ignore programmatic `window.scrollTo` while `overflow: hidden`
+		// is active on the root. Temporarily lift overflow (with `scrollbar-gutter: stable` keeping
+		// layout width fixed), flush layout, scroll, and restore it in the same turn.
+		const rootElement = document.documentElement;
+		const previousRootOverflow = rootElement.style.overflow;
+		const previousBodyOverflow = document.body.style.overflow;
+		rootElement.style.overflow = 'visible';
+		document.body.style.overflow = 'visible';
+		void rootElement.offsetHeight;
+		window.scrollTo({ top: desiredScrollY, behavior: 'instant' });
+		rootElement.style.overflow = previousRootOverflow;
+		document.body.style.overflow = previousBodyOverflow;
+	}
 	onAfterScroll?.();
 }
 
@@ -287,6 +299,8 @@ export function createHeroFlightController(
 			if (thumbnailBox.bottom < 0 || thumbnailBox.top > window.innerHeight) {
 				revealThumbnailInGrid(photoId, options.pinViewerToScroll);
 				thumbnailBox = thumbnailElement.getBoundingClientRect();
+			} else {
+				options.pinViewerToScroll();
 			}
 
 			const startTransform = holdActiveAnimation(photoElement);

@@ -78,12 +78,17 @@ html.home body {
 
 /* While the viewer is open. The scrollbar gutter stays reserved so the page doesn't shift, and
    it's painted with the root background, so that takes the viewer's backdrop colour (set by the
-   viewer, along with --veil while swiping down to close). */
-html.locked,
-html.locked body {
+   viewer, along with --veil while swiping down to close).
+   Keep `overflow: hidden` off `body`: applying it to both `html` and `body` blocks programmatic
+   `window.scrollTo()` on iOS Safari when the viewer scrolls the grid beneath it while paging. */
+html.locked {
 	overflow: hidden;
 	background-color: color-mix(in oklab, var(--tint, var(--bg)) calc(14% * var(--veil, 1)), var(--bg));
 	transition: background-color 300ms ease;
+}
+
+html.locked body {
+	background-color: inherit;
 }
 
 /* A gallery, not a document: no text selection, image dragging or long-press menus.

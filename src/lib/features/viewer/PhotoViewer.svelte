@@ -42,7 +42,8 @@
 	// so this only shifts when revealing an offscreen thumbnail before closing.
 	const initialScrollTop = typeof scrollY === 'number' ? scrollY : 0;
 	const pinViewerToScroll = () => {
-		if (viewerEl) viewerEl.style.top = `${scrollY}px`;
+		const nextTop = `${scrollY}px`;
+		if (viewerEl && viewerEl.style.top !== nextTop) viewerEl.style.top = nextTop;
 	};
 
 	// Opened from the grid (rather than deep-linked): fly in from its thumbnail.
@@ -210,6 +211,7 @@
 	// Hold closing navigation until the photo lands back on its grid thumbnail.
 	onNavigate(({ to }) => {
 		if (to?.params?.photo || to?.params?.trip !== trip.slug || prefersReducedMotion()) return;
+		pager.stop();
 		return heroFlight.flyBackToThumbnail();
 	});
 

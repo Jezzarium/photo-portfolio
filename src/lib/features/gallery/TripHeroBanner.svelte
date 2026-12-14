@@ -112,6 +112,7 @@
 	.hero-scrim {
 		position: absolute;
 		inset: 0;
+		z-index: 2;
 		background: linear-gradient(
 			to bottom,
 			rgb(0 0 0 / 0.04) 0%,

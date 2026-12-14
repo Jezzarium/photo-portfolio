@@ -73,6 +73,7 @@
 		position: relative;
 		display: block;
 		overflow: hidden;
+		isolation: isolate;
 	}
 
 	img {

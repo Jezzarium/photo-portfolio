@@ -7,8 +7,7 @@
 	} from '#lib/features/portfolio-transition/transition.ts';
 	import font from '#lib/fonts/google-sans-latin.woff2?url';
 	import { prefersReducedMotion, springCSS } from '#lib/motion/physics.ts';
-	import { cameFromPath, trackNavigationHistory } from '#lib/navigation/history.ts';
-	import { syncSafariThemeChrome } from '#lib/navigation/safari-theme.ts';
+	import { trackNavigationHistory } from '#lib/navigation/history.ts';
 	import '../app.css';
 
 	let { children } = $props();
@@ -95,12 +94,6 @@
 		class="round-button back"
 		href={up}
 		data-sveltekit-reset={page.params.photo ? 'false' : null}
-		onclick={(e) => {
-			// Step back rather than adding an entry, so the browser's back doesn't reopen this page.
-			if (!cameFromPath(up)) return;
-			e.preventDefault();
-			history.back();
-		}}
 		aria-label={page.params.photo ? 'Close' : 'All trips'}
 	>
 		<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
@@ -110,7 +103,6 @@
 <main
 	{@attach attachMain}
 	{@attach syncHomeClass(isHome)}
-	{@attach () => syncSafariThemeChrome()}
 	class={{ home: isHome }}
 >
 	{@render children()}

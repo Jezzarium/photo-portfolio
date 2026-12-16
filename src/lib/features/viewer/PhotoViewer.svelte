@@ -53,6 +53,9 @@
 	// Opened from the grid (rather than deep-linked): fly in from its thumbnail.
 	const openedFromGrid = untrack(() => handoff.takeOpenedPhoto(photo.id));
 	const initialIndex = untrack(() => index);
+	// Only restore focus back to the grid thumbnail on close when the user navigated via keyboard,
+	// so pointer/touch dismissals don't leave a browser focus ring on the returning photo.
+	let restoreFocusOnClose = openedFromGrid?.fromKeyboard ?? false;
 
 	let targetPage = $state(initialIndex);
 	let visibleStartPage = $state(initialIndex);
@@ -203,7 +206,7 @@
 			rootElement.style.transition = '';
 			handoff.hiddenThumbId = undefined;
 
-			if (focusedInsideViewer && returnPhotoId) {
+			if (restoreFocusOnClose && focusedInsideViewer && returnPhotoId) {
 				// Restore focus after Svelte removes `inert` from the underlying gallery wrapper.
 				queueMicrotask(() => {
 					findThumbnailElement(returnPhotoId)?.closest('a')?.focus({ preventScroll: true });
@@ -272,7 +275,21 @@
 		return heroFlight.flyBackToThumbnail();
 	});
 
+	function handleWindowPointerDown() {
+		restoreFocusOnClose = false;
+	}
+
 	function handleKeyDown(event: KeyboardEvent) {
+		if (
+			event.key === 'Tab' ||
+			event.key === 'Escape' ||
+			event.key === 'ArrowLeft' ||
+			event.key === 'ArrowRight' ||
+			event.key === 'Enter' ||
+			event.key === ' '
+		) {
+			restoreFocusOnClose = true;
+		}
 		if (pointerGestures.isActive() || wheelGestures.isVerticalTossActive() || isScrubbing) return;
 		if (event.key === 'Escape') {
 			if (zoomedPhotoId) heroFlight.unzoomPhoto();
@@ -284,7 +301,11 @@
 	}
 </script>
 
-<svelte:window onkeydown={handleKeyDown} onscroll={handleWindowScroll} />
+<svelte:window
+	onkeydown={handleKeyDown}
+	onpointerdown={handleWindowPointerDown}
+	onscroll={handleWindowScroll}
+/>
 
 <div
 	class={['viewer', { opening: Boolean(openedFromGrid) }]}

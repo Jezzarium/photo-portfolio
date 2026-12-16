@@ -41,10 +41,17 @@
 	onNavigate(({ from, to }) => {
 		const targetPhotoId = to?.params?.photo;
 		if (!targetPhotoId || from?.params?.photo || to?.params?.trip !== trip.slug) return;
-		const thumbImg = findThumbnailElement(targetPhotoId)?.querySelector('img');
+		const thumbEl = findThumbnailElement(targetPhotoId);
+		const thumbImg = thumbEl?.querySelector('img');
 		const loadedPreviewSrc =
 			thumbImg?.complete && thumbImg.naturalWidth ? thumbImg.currentSrc : undefined;
-		handoff.setOpenedPhoto(targetPhotoId, loadedPreviewSrc);
+		const thumbLink = thumbEl?.closest('a');
+		const fromKeyboard = Boolean(
+			thumbLink &&
+				document.activeElement === thumbLink &&
+				thumbLink.matches(':focus-visible')
+		);
+		handoff.setOpenedPhoto(targetPhotoId, loadedPreviewSrc, fromKeyboard);
 	});
 
 	// Run the shared-element cover expansion + staggered grid cascade whenever a trip mounts or changes.

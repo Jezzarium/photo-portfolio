@@ -131,6 +131,18 @@
 		visibility: hidden;
 	}
 
+	li a {
+		display: block;
+		outline: none;
+		-webkit-tap-highlight-color: transparent;
+	}
+
+	li a:focus-visible :global(.thumb) {
+		box-shadow:
+			0 0 0 2px var(--bg),
+			0 0 0 4px var(--fg);
+	}
+
 	li span {
 		display: block;
 		margin-top: 8px;
@@ -139,7 +151,8 @@
 		transition: color 150ms ease;
 	}
 
-	li a:hover span {
+	li a:hover span,
+	li a:focus-visible span {
 		color: var(--fg);
 	}
 

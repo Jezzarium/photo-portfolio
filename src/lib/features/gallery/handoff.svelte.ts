@@ -4,6 +4,7 @@ import { createContext } from 'svelte';
 export interface OpenedPhotoHandoff {
 	id: string;
 	preview?: string;
+	fromKeyboard?: boolean;
 }
 
 /**
@@ -18,15 +19,19 @@ export class GalleryHandoff {
 	#openedPhoto: OpenedPhotoHandoff | undefined;
 
 	/** Records the clicked grid photo and its already-loaded thumbnail URL before navigation. */
-	setOpenedPhoto(photoId: string, previewSrc?: string): void {
-		this.#openedPhoto = { id: photoId, preview: previewSrc };
+	setOpenedPhoto(photoId: string, previewSrc?: string, fromKeyboard = false): void {
+		this.#openedPhoto = { id: photoId, preview: previewSrc, fromKeyboard };
 	}
 
 	/** Consumes the opening handoff once if it matches `photoId`, clearing it either way. */
 	takeOpenedPhoto(photoId: string): OpenedPhotoHandoff | undefined {
 		const match =
 			this.#openedPhoto?.id === photoId
-				? { id: photoId, preview: this.#openedPhoto.preview }
+				? {
+						id: photoId,
+						preview: this.#openedPhoto.preview,
+						fromKeyboard: this.#openedPhoto.fromKeyboard
+					}
 				: undefined;
 		this.#openedPhoto = undefined;
 		return match;

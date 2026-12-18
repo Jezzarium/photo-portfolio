@@ -49,6 +49,10 @@
 		if (heroFlight.guardClosingScroll()) return;
 		pinViewerToScroll();
 	};
+	const handleWindowResize = () => {
+		pinViewerToScroll();
+		heroFlight.reclampZoom();
+	};
 
 	// Opened from the grid (rather than deep-linked): fly in from its thumbnail.
 	const openedFromGrid = untrack(() => handoff.takeOpenedPhoto(photo.id));
@@ -136,8 +140,13 @@
 	const pointerGestures = createPointerGestureHandler({
 		getStageElement: () => stageEl,
 		getLastPageIndex: () => lastPageIndex,
+		getCurrentPhotoId: () => trip.photos[targetPage].id,
 		isZoomed: () => Boolean(zoomedPhotoId),
+		setZoomedPhotoId: (photoId) => {
+			zoomedPhotoId = photoId;
+		},
 		isWheelGestureActive: () => wheelGestures.isAnyGestureActive(),
+		isScrubbing: () => isScrubbing,
 		pager,
 		heroFlight
 	});
@@ -150,6 +159,7 @@
 			zoomedPhotoId = photoId;
 		},
 		isPointerGestureActive: () => pointerGestures.isActive(),
+		isScrubbing: () => isScrubbing,
 		pager,
 		heroFlight
 	});
@@ -305,6 +315,7 @@
 	onkeydown={handleKeyDown}
 	onpointerdown={handleWindowPointerDown}
 	onscroll={handleWindowScroll}
+	onresize={handleWindowResize}
 />
 
 <div
@@ -374,6 +385,7 @@
 		{pager}
 		isOpening={Boolean(openedFromGrid)}
 		isScrubbing={isScrubbing || isInstantStage}
+		isScrubberBlocked={() => heroFlight.isLeavingOrClosing || pointerGestures.isActive()}
 		onScrubStart={handleScrubStart}
 		onScrubbingChange={(scrubbing) => {
 			isScrubbing = scrubbing;
@@ -494,9 +506,27 @@
 			grid-template-rows: 1fr auto;
 		}
 
-		/* Clear of the back button. */
+		/* Clear of the back button, including the top safe-area inset (Dynamic Island). */
 		.slide {
-			--pad: 76px 0 16px;
+			--pad: calc(76px + env(safe-area-inset-top)) 0 16px;
+		}
+	}
+
+	/* Short landscape (phones turned sideways, short browser windows): the stacked layout above
+	   spends most of the height on the caption, the filmstrip and the back button's clearance,
+	   leaving the photo a stamp in the middle. Go side-by-side like desktop instead, with a
+	   narrower caption column and tight padding so the photo keeps nearly the full height. */
+	@media (max-height: 500px) and (orientation: landscape) {
+		.viewer {
+			grid-template-columns: 1fr clamp(240px, 32vw, 320px);
+			grid-template-rows: 1fr;
+		}
+
+		/* Keep a clean left gutter for the 44px back button + left safe area so it never overlaps
+		   landscape photos (the caption column covers the right safe area). */
+		.slide {
+			--pad: calc(12px + env(safe-area-inset-top)) 16px
+				calc(12px + env(safe-area-inset-bottom)) calc(68px + env(safe-area-inset-left));
 		}
 	}
 </style>

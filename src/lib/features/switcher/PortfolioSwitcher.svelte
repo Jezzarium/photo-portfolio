@@ -1126,4 +1126,78 @@
 			display: none;
 		}
 	}
+
+	/* Phones held sideways (short landscape): the portrait feed above is taller than the viewport,
+	   so only the top of the first cover sits above the fold. Keep the same feed, but lay each card
+	   out as a compact cover + caption row and size the cover from the short viewport height rather
+	   than its width, so a whole card fits with the header. */
+	@media (max-height: 480px) and (orientation: landscape) {
+		.switcher-header {
+			flex-direction: row;
+			align-items: baseline;
+			justify-content: center;
+			gap: 10px;
+			text-align: center;
+		}
+
+		h1 {
+			font-size: clamp(17px, 5vh, 21px);
+		}
+
+		.switcher-eyebrow {
+			font-size: 12px;
+		}
+
+		.switcher-stage {
+			margin-top: 12px;
+		}
+
+		.track {
+			max-width: min(100%, 680px);
+			gap: 26px;
+		}
+
+		.card-link {
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			gap: clamp(16px, 3vw, 28px);
+		}
+
+		.card-visual {
+			/* Height-led so the card can never outgrow the viewport; the width follows its 4:3.9
+			   ratio (see aspect-ratio above). */
+			--short-card-h: clamp(140px, calc(100svh - 150px), 300px);
+			flex: 0 0 auto;
+			width: calc(var(--short-card-h) * 1.026);
+			height: var(--short-card-h);
+			margin: 4px 0 0;
+		}
+
+		.card-mobile-caption {
+			flex: 0 1 auto;
+			max-width: 320px;
+			margin-top: 0;
+			gap: 14px;
+		}
+
+		.mobile-caption-title {
+			font-size: 20px;
+		}
+
+		.mobile-caption-tagline {
+			font-size: 13.5px;
+			line-height: 1.35;
+		}
+
+		.mobile-open-btn {
+			width: 40px;
+			height: 40px;
+		}
+
+		.mobile-open-btn svg {
+			width: 17px;
+			height: 17px;
+		}
+	}
 </style>

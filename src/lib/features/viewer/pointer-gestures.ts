@@ -41,6 +41,8 @@ interface ActivePinch {
 	initialMidpoint: Point;
 	initialTransform: ElementTransform;
 	currentTransform: ElementTransform;
+	startedZoomed: boolean;
+	highResRequested: boolean;
 	velocityTracker: VelocityTracker;
 }
 
@@ -68,6 +70,9 @@ export interface PointerGestureHandlerOptions {
 	getLastPageIndex: () => number;
 	isZoomed: () => boolean;
 	isWheelGestureActive: () => boolean;
+	isScrubbing?: () => boolean;
+	getCurrentPhotoId?: () => string;
+	setZoomedPhotoId?: (photoId: string | undefined) => void;
 	pager: ViewerPager;
 	heroFlight: HeroFlightController;
 }
@@ -134,9 +139,14 @@ export function createPointerGestureHandler(
 	}
 
 	function startPinchGesture(): void {
-		// Whatever the first finger was doing yields to the pinch; let paging settle cleanly.
-		if (activeDrag?.mode === 'horizontal-page' || activeDrag?.grabHeading) {
-			pager.goToPage(pager.targetPage);
+		// Snap any in-progress horizontal swipe or settle onto its resting slot before measuring
+		// `layoutCenter` so zoom anchor geometry matches the photo's real resting position.
+		if (
+			activeDrag?.mode === 'horizontal-page' ||
+			activeDrag?.grabHeading ||
+			Math.abs(pager.position - pager.targetPage) > 0.001
+		) {
+			pager.setPosition(pager.targetPage);
 		}
 		activeDrag = null;
 
@@ -148,6 +158,7 @@ export function createPointerGestureHandler(
 		const secondPoint = activePointers.get(secondId)!;
 		const initialTransform = heroFlight.holdActiveAnimation(photoElement);
 		const geometry = readZoomGeometry(photoElement);
+		const startedZoomed = options.isZoomed() || initialTransform.scaleX > ZOOM_ACTIVE_EPSILON;
 		photoElement.style.willChange = 'transform';
 
 		activePinch = {
@@ -158,6 +169,8 @@ export function createPointerGestureHandler(
 			initialMidpoint: midpoint(firstPoint, secondPoint),
 			initialTransform,
 			currentTransform: initialTransform,
+			startedZoomed,
+			highResRequested: options.isZoomed(),
 			velocityTracker: new VelocityTracker()
 		};
 	}
@@ -165,8 +178,9 @@ export function createPointerGestureHandler(
 	function updatePinchGesture(event: PointerEvent): void {
 		if (!activePinch) return;
 		const [firstId, secondId] = activePinch.pointerIds;
-		const firstPoint = activePointers.get(firstId)!;
-		const secondPoint = activePointers.get(secondId)!;
+		const firstPoint = activePointers.get(firstId);
+		const secondPoint = activePointers.get(secondId);
+		if (!firstPoint || !secondPoint) return;
 		const currentMidpoint = midpoint(firstPoint, secondPoint);
 		const currentDistancePx = Math.hypot(
 			secondPoint.x - firstPoint.x,
@@ -179,6 +193,16 @@ export function createPointerGestureHandler(
 			nextScale = 1 - rubberBand(1 - nextScale, PINCH_MIN_OVERSCROLL_RANGE);
 		} else if (nextScale > MAX_ZOOM_SCALE) {
 			nextScale = MAX_ZOOM_SCALE + rubberBand(nextScale - MAX_ZOOM_SCALE, MAX_ZOOM_SCALE);
+		}
+
+		if (
+			!activePinch.highResRequested &&
+			nextScale > ZOOM_ACTIVE_EPSILON &&
+			options.getCurrentPhotoId &&
+			options.setZoomedPhotoId
+		) {
+			activePinch.highResRequested = true;
+			options.setZoomedPhotoId(options.getCurrentPhotoId());
 		}
 
 		activePinch.currentTransform = zoomAroundAnchor(
@@ -194,7 +218,7 @@ export function createPointerGestureHandler(
 	}
 
 	function onPointerDown(event: PointerEvent): void {
-		if (event.button !== 0 || heroFlight.isLeavingOrClosing) return;
+		if (event.button !== 0 || heroFlight.isLeavingOrClosing || options.isScrubbing?.()) return;
 
 		const stageElement = options.getStageElement();
 		if (!stageElement) return;
@@ -312,16 +336,25 @@ export function createPointerGestureHandler(
 		activePointers.delete(event.pointerId);
 		const isCancelled = event.type === 'pointercancel';
 
-		// A touch pinch is a quick closer look: releasing either finger springs the photo back.
+		// A touch pinch from 1x is a quick closer look that springs back on release;
+		// pinching while already zoomed settles to the clamped zoomed pose (or 1x if pinched down).
 		if (activePinch?.pointerIds.includes(event.pointerId)) {
 			const finishedPinch = activePinch;
 			activePinch = null;
 			const releaseVelocity = isCancelled
 				? { x: 0, y: 0 }
 				: finishedPinch.velocityTracker.getVelocity(event.timeStamp);
+			const targetTransform = finishedPinch.startedZoomed
+				? computeZoomedReleaseTarget(
+						finishedPinch.photoElement,
+						finishedPinch.currentTransform,
+						releaseVelocity,
+						finishedPinch.geometry
+					)
+				: IDENTITY_TRANSFORM;
 			heroFlight.settlePhotoTransform(
 				finishedPinch.photoElement,
-				IDENTITY_TRANSFORM,
+				targetTransform,
 				releaseVelocity
 			);
 			return;

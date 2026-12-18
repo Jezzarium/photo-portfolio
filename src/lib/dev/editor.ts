@@ -1,7 +1,10 @@
-let ready: Promise<unknown> | undefined;
-let loaded = !import.meta.env.DEV;
+import { isSafari } from '#lib/navigation/history.ts';
 
-/** Returns true once the dev editor has finished initializing (always true in production). */
+const enabled = import.meta.env.DEV && !isSafari();
+let ready: Promise<unknown> | undefined;
+let loaded = !enabled;
+
+/** Returns true once the dev editor has finished initializing (always true in production and Safari). */
 export function isEditorReady(): boolean {
 	return loaded;
 }
@@ -12,7 +15,7 @@ export function isEditorReady(): boolean {
  * Stripped completely from production builds.
  */
 export function ensureEditor(): Promise<unknown> {
-	if (!import.meta.env.DEV) return Promise.resolve();
+	if (!enabled) return Promise.resolve();
 	return (ready ??= import('@animatorkit/editor').then((mod) => {
 		loaded = true;
 		return mod;

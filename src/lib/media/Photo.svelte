@@ -36,15 +36,54 @@
 
 	let placeholderBackground = $derived(preview ? `url("${preview}")` : blurred(photo));
 
-	// In case an image somehow finished before the global load listener could see it.
-	function markLoadedIfComplete(img: HTMLImageElement) {
-		if (img.complete && img.naturalWidth) img.setAttribute('data-loaded', '');
+	let previousPhotoKey: string | undefined;
+
+	// In case an image somehow finished before the global load listener could see it, and clear
+	// stale `data-loaded` if this `<Photo>` instance is reused for a different image.
+	function markLoadedIfComplete(tripSlug: string, photoId: string) {
+		const photoKey = `${tripSlug}/${photoId}`;
+		return (img: HTMLImageElement) => {
+			const swapped = previousPhotoKey !== undefined && previousPhotoKey !== photoKey;
+			previousPhotoKey = photoKey;
+
+			if (swapped || !img.complete || !img.naturalWidth) {
+				img.removeAttribute('data-loaded');
+			}
+
+			let active = true;
+			const revealWhenDecoded = () => {
+				if (!active || !img.complete || !img.naturalWidth || img.hasAttribute('data-loaded')) {
+					return;
+				}
+				const markLoaded = () => {
+					if (active && img.complete && img.naturalWidth) {
+						img.setAttribute('data-loaded', '');
+					}
+				};
+				if (typeof img.decode === 'function') {
+					img.decode().then(markLoaded, markLoaded);
+				} else {
+					markLoaded();
+				}
+			};
+
+			if (swapped) {
+				// Let the browser's srcset-selection microtask settle before checking `complete`.
+				queueMicrotask(revealWhenDecoded);
+			} else {
+				revealWhenDecoded();
+			}
+
+			return () => {
+				active = false;
+			};
+		};
 	}
 </script>
 
 <span class={['photo', className]} {style} style:background-color={photo.color}>
 	<img
-		{@attach markLoadedIfComplete}
+		{@attach markLoadedIfComplete(trip.slug, photo.id)}
 		src={fallback(trip, photo)}
 		srcset={srcset(trip, photo)}
 		{sizes}

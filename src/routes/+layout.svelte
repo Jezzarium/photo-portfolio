@@ -2,6 +2,8 @@
 	import { onNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import {
+		abortUnconsumedFlight,
+		hasPendingFlight,
 		startClosePortfolio,
 		startOpenPortfolio
 	} from '#lib/features/portfolio-transition/transition.ts';
@@ -13,8 +15,9 @@
 	let { children } = $props();
 
 	let main: HTMLElement | undefined;
-	let isHome = $derived(!page.params.trip);
+	let isHome = $derived(page.route.id === '/');
 	let up = $derived(page.params.photo ? `/${page.params.trip}` : '/');
+	let navigationToken = 0;
 
 	trackNavigationHistory();
 
@@ -51,24 +54,53 @@
 	// Moving between the home switcher and a portfolio runs a shared-element cover flight.
 	// Within a trip, photos fly between the grid and the viewer instead (see the photo route).
 	onNavigate(async (navigation) => {
+		const token = ++navigationToken;
 		const fromTrip = navigation.from?.params?.trip;
 		const toTrip = navigation.to?.params?.trip;
 		const fromPhoto = navigation.from?.params?.photo;
 		const toPhoto = navigation.to?.params?.photo;
 
+		if (hasPendingFlight()) abortUnconsumedFlight();
 		if (fromTrip === toTrip) return;
 		if (prefersReducedMotion()) return;
 
+		const watchFlightCompletion = () => {
+			const cleanupIfUnconsumed = () => {
+				if (token !== navigationToken) return;
+				abortUnconsumedFlight();
+			};
+			navigation.complete
+				.then(() => {
+					if (token !== navigationToken) return;
+					if (!hasPendingFlight()) {
+						abortUnconsumedFlight();
+						return;
+					}
+					requestAnimationFrame(cleanupIfUnconsumed);
+				})
+				.catch(cleanupIfUnconsumed);
+		};
+
 		// Opening a portfolio from the home switcher: fly the focused cover into the hero banner.
 		if (!fromTrip && toTrip && !toPhoto) {
+			navigation.complete.catch(() => {});
 			const flew = await startOpenPortfolio(toTrip);
-			if (flew) return;
+			if (token !== navigationToken) return;
+			if (flew) {
+				watchFlightCompletion();
+				return;
+			}
 		}
 
 		// Returning from a portfolio grid back to the home switcher: fly the hero banner back.
 		if (fromTrip && !fromPhoto && !toTrip) {
+			navigation.complete.catch(() => {});
 			const flew = await startClosePortfolio(fromTrip);
-			if (flew) return;
+			if (token !== navigationToken) return;
+			if (flew) {
+				watchFlightCompletion();
+				return;
+			}
 		}
 
 		if (!main) return;
@@ -107,7 +139,7 @@
 <!-- One back button for every level: an open photo goes back to its trip, a trip to the catalogue. -->
 {#if page.params.trip}
 	<a
-		class="round-button back"
+		class={['round-button back', { 'in-viewer': Boolean(page.params.photo) }]}
 		href={up}
 		data-sveltekit-reset={page.params.photo ? 'false' : null}
 		onclick={handleBackClick}
@@ -135,7 +167,11 @@
 <style>
 	main {
 		flex: 1;
-		padding: 24px var(--gutter) 0;
+		/* Clears the Dynamic Island / notch in landscape as well as the usual gutter. */
+		padding-top: 24px;
+		padding-right: calc(var(--gutter) + env(safe-area-inset-right));
+		padding-bottom: 0;
+		padding-left: calc(var(--gutter) + env(safe-area-inset-left));
 	}
 
 	main.home {
@@ -151,10 +187,16 @@
 
 	.back {
 		position: fixed;
-		top: 16px;
-		left: var(--gutter);
+		/* Fixed positioning resolves against the layout viewport, which extends under the notch
+		   with `viewport-fit=cover`, so the insets have to be added by hand. */
+		top: calc(16px + env(safe-area-inset-top));
+		left: calc(var(--gutter) + env(safe-area-inset-left));
 		z-index: 20; /* above the photo viewer */
 		animation: pop-in var(--spring-pop-duration) var(--spring-pop);
+	}
+
+	.back.in-viewer {
+		touch-action: none;
 	}
 
 	@keyframes pop-in {
@@ -166,13 +208,15 @@
 
 	footer {
 		flex-shrink: 0;
-		padding: 96px var(--gutter) 32px;
+		padding: 96px calc(var(--gutter) + env(safe-area-inset-right))
+			calc(32px + env(safe-area-inset-bottom)) calc(var(--gutter) + env(safe-area-inset-left));
 		font-size: 13px;
 		color: var(--muted);
 	}
 
 	footer.compact {
-		padding: 8px var(--gutter) calc(14px + env(safe-area-inset-bottom));
+		padding: 8px calc(var(--gutter) + env(safe-area-inset-right))
+			calc(14px + env(safe-area-inset-bottom)) calc(var(--gutter) + env(safe-area-inset-left));
 		font-size: 12px;
 		text-align: center;
 		opacity: 0.72;
@@ -194,7 +238,22 @@
 		}
 
 		footer.compact {
-			padding: 28px var(--gutter) calc(24px + env(safe-area-inset-bottom));
+			padding: 28px calc(var(--gutter) + env(safe-area-inset-right))
+				calc(24px + env(safe-area-inset-bottom)) calc(var(--gutter) + env(safe-area-inset-left));
+		}
+	}
+
+	@media (max-height: 500px) and (orientation: landscape) {
+		.back {
+			top: calc(12px + env(safe-area-inset-top));
+			left: calc(12px + env(safe-area-inset-left));
+			width: 44px;
+			height: 44px;
+		}
+
+		.back svg {
+			width: 22px;
+			height: 22px;
 		}
 	}
 </style>

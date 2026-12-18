@@ -377,6 +377,11 @@ export function createViewerPager(options: ViewerPagerOptions): ViewerPager {
 				const displayedPage = getDisplayedStagePage();
 				setStageSyncMode('continuous');
 				spring.set(displayedPage);
+				if (displayedPage !== currentTargetPage) {
+					currentTargetPage = displayedPage;
+					options.onTargetPageChange(displayedPage);
+				}
+				commitSettledPage();
 				return 0;
 			}
 			const heading = spring.moving ? Math.sign(spring.target - spring.value) : 0;

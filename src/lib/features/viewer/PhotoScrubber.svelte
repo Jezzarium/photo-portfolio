@@ -16,6 +16,7 @@
 		activeIndex,
 		initialIndex,
 		pager,
+		isBlocked,
 		onScrubStart,
 		onScrubbingChange
 	}: {
@@ -23,6 +24,7 @@
 		activeIndex: number;
 		initialIndex: number;
 		pager: ViewerPager;
+		isBlocked?: () => boolean;
 		onScrubStart?: () => void;
 		onScrubbingChange?: (scrubbing: boolean) => void;
 	} = $props();
@@ -39,6 +41,7 @@
 
 	const scrubber = createPhotoScrubber({
 		getInitialIndex: () => initialIndex,
+		isBlocked: () => isBlocked?.() ?? false,
 		onScrubStart: () => onScrubStart?.(),
 		onScrubbingChange: (scrubbing) => {
 			isScrubbing = scrubbing;
@@ -96,7 +99,6 @@
 
 <style>
 	.scrubber {
-		--scrubber-edge: color-mix(in oklab, var(--scrubber-tint, transparent) 14%, var(--bg));
 		position: relative;
 		width: calc(100% + var(--gutter) * 2);
 		height: 60px;
@@ -105,27 +107,6 @@
 		touch-action: none;
 		cursor: grab;
 		-webkit-tap-highlight-color: transparent;
-	}
-
-	.scrubber::before,
-	.scrubber::after {
-		content: '';
-		position: absolute;
-		top: 0;
-		bottom: 0;
-		width: 8%;
-		z-index: 30;
-		pointer-events: none;
-	}
-
-	.scrubber::before {
-		left: 0;
-		background: linear-gradient(to right, var(--scrubber-edge), transparent);
-	}
-
-	.scrubber::after {
-		right: 0;
-		background: linear-gradient(to left, var(--scrubber-edge), transparent);
 	}
 
 	.scrubber.scrubbing {
@@ -139,6 +120,8 @@
 		list-style: none;
 		margin: 0;
 		padding: 0;
+		-webkit-mask-image: linear-gradient(to right, transparent, #000 8%, #000 92%, transparent);
+		mask-image: linear-gradient(to right, transparent, #000 8%, #000 92%, transparent);
 	}
 
 	.scrubber-thumb {

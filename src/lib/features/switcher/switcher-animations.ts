@@ -577,13 +577,13 @@ export async function mountSwitcher(options: MountSwitcherOptions): Promise<Swit
 			listeners.clear();
 			glideAnim?.cancel();
 			cancelHoverAnims();
-			resetHoverCardImmediately(hoveredCardEl);
 			hoveredCardEl = null;
 			introTimeline?.revert();
 			feelSetter?.revert();
 			root.classList.remove('switcher-ready');
 			if (trackEl) trackEl.style.perspective = '';
 			for (let index = 0; index < cardCount; index++) {
+				resetHoverCardImmediately(cards[index]);
 				clearCardPose(cardRefs[index]);
 			}
 		}

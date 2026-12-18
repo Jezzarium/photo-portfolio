@@ -22,6 +22,7 @@ const SCRUB_FLICK_DAMPING = 0.65;
 
 export interface PhotoScrubberOptions {
 	getInitialIndex: () => number;
+	isBlocked?: () => boolean;
 	onScrubStart?: () => void;
 	onScrubbingChange: (scrubbing: boolean) => void;
 }
@@ -45,7 +46,7 @@ export function createPhotoScrubber(options: PhotoScrubberOptions): PhotoScrubbe
 	let suppressClickUntilMs = 0;
 
 	function onThumbClick(event: MouseEvent, pager: ViewerPager, index: number): void {
-		if (performance.now() < suppressClickUntilMs) {
+		if (options.isBlocked?.() || performance.now() < suppressClickUntilMs) {
 			event.preventDefault();
 			return;
 		}
@@ -123,8 +124,26 @@ export function createPhotoScrubber(options: PhotoScrubberOptions): PhotoScrubbe
 				}
 			}
 
+			function attachWindowEndListeners(): void {
+				window.addEventListener('pointerup', onPointerEnd);
+				window.addEventListener('pointercancel', onPointerEnd);
+			}
+
+			function detachWindowEndListeners(): void {
+				window.removeEventListener('pointerup', onPointerEnd);
+				window.removeEventListener('pointercancel', onPointerEnd);
+			}
+
 			function onPointerDown(event: PointerEvent): void {
-				if (event.button !== 0 || itemCount <= 1) return;
+				if (
+					event.button !== 0 ||
+					!event.isPrimary ||
+					activePointerId !== null ||
+					itemCount <= 1 ||
+					options.isBlocked?.()
+				) {
+					return;
+				}
 
 				activePointerId = event.pointerId;
 				pointerDownX = event.clientX;
@@ -133,6 +152,7 @@ export function createPhotoScrubber(options: PhotoScrubberOptions): PhotoScrubbe
 				hasDragged = false;
 				velocityTracker = new VelocityTracker();
 				velocityTracker.add(performance.now(), event.clientX, event.clientY);
+				attachWindowEndListeners();
 			}
 
 			function onPointerMove(event: PointerEvent): void {
@@ -142,6 +162,11 @@ export function createPhotoScrubber(options: PhotoScrubberOptions): PhotoScrubbe
 				velocityTracker.add(nowMs, event.clientX, event.clientY);
 
 				if (!hasDragged) {
+					if (options.isBlocked?.()) {
+						activePointerId = null;
+						detachWindowEndListeners();
+						return;
+					}
 					if (Math.abs(event.clientX - pointerDownX) < SCRUB_DRAG_THRESHOLD_PX) return;
 					hasDragged = true;
 					pager.beginScrub();
@@ -164,6 +189,7 @@ export function createPhotoScrubber(options: PhotoScrubberOptions): PhotoScrubbe
 			function onPointerEnd(event: PointerEvent): void {
 				if (activePointerId !== event.pointerId) return;
 				activePointerId = null;
+				detachWindowEndListeners();
 
 				if (root.hasPointerCapture(event.pointerId)) {
 					root.releasePointerCapture(event.pointerId);
@@ -188,17 +214,24 @@ export function createPhotoScrubber(options: PhotoScrubberOptions): PhotoScrubbe
 					pager.releaseScrub(velocityPagesPerSec);
 					setPocket(1);
 					options.onScrubbingChange(false);
-				} else if (event.type === 'pointerup' && itemCount > 0) {
+				} else if (event.type === 'pointerup' && itemCount > 0 && !options.isBlocked?.()) {
 					const rect = root.getBoundingClientRect();
-					const localX = event.clientX - (rect.left + rect.width / 2);
-					const hitIndex = findScrubberThumbAtOffset(
-						localX,
-						itemCount,
-						pager.position,
-						pocketSpring.value
-					);
-					if (hitIndex >= 0) {
-						pager.jumpToPage(hitIndex);
+					const isInsideRoot =
+						event.clientX >= rect.left &&
+						event.clientX <= rect.right &&
+						event.clientY >= rect.top &&
+						event.clientY <= rect.bottom;
+					if (isInsideRoot) {
+						const localX = event.clientX - (rect.left + rect.width / 2);
+						const hitIndex = findScrubberThumbAtOffset(
+							localX,
+							itemCount,
+							pager.position,
+							pocketSpring.value
+						);
+						if (hitIndex >= 0) {
+							pager.jumpToPage(hitIndex);
+						}
 					}
 				}
 
@@ -223,6 +256,7 @@ export function createPhotoScrubber(options: PhotoScrubberOptions): PhotoScrubbe
 
 			return () => {
 				cancelPendingScrub();
+				detachWindowEndListeners();
 				pocketSpring.stop();
 				resizeObserver.disconnect();
 				unsubscribePager();

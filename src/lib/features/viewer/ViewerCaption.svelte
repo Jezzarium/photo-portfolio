@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { fade } from 'svelte/transition';
+	import { cubicOut } from 'svelte/easing';
+	import { fade, fly } from 'svelte/transition';
 	import type { Photo, Trip } from '#lib/content/types.ts';
 	import { prefersReducedMotion } from '#lib/motion/physics.ts';
 	import type { ViewerPager } from './pager.ts';
@@ -9,6 +10,8 @@
 	const CAPTION_DRIFT_X_PX = 12;
 	/** Vertical rise distance (px) when the caption enters on initial viewer open. */
 	const CAPTION_OPEN_DRIFT_Y_PX = 8;
+	/** Incoming caption fly duration (ms). */
+	const CAPTION_ENTER_MS = 280;
 	/** Outgoing caption fade duration (ms). */
 	const CAPTION_FADE_OUT_MS = 120;
 
@@ -24,6 +27,7 @@
 		pager,
 		isOpening = false,
 		isScrubbing = false,
+		isScrubberBlocked,
 		onScrubStart,
 		onScrubbingChange,
 		asideEl = $bindable<HTMLElement | undefined>()
@@ -39,26 +43,39 @@
 		pager: ViewerPager;
 		isOpening?: boolean;
 		isScrubbing?: boolean;
+		isScrubberBlocked?: () => boolean;
 		onScrubStart?: () => void;
 		onScrubbingChange?: (scrubbing: boolean) => void;
 		asideEl?: HTMLElement;
 	} = $props();
 
-	/** Breakpoint matching the CSS mobile layout where the filmstrip scrubber is shown. */
+	/** Breakpoints matching the stacked mobile layout where the filmstrip scrubber is shown. */
 	const MOBILE_SCRUBBER_MEDIA_QUERY = '(max-width: 899px)';
+	const SHORT_LANDSCAPE_MEDIA_QUERY = '(max-height: 500px) and (orientation: landscape)';
 
-	let showMobileScrubber = $state(false);
+	function matchesStackedMobileScrubber(): boolean {
+		return (
+			typeof window !== 'undefined' &&
+			window.matchMedia(MOBILE_SCRUBBER_MEDIA_QUERY).matches &&
+			!window.matchMedia(SHORT_LANDSCAPE_MEDIA_QUERY).matches
+		);
+	}
+
+	let showMobileScrubber = $state(matchesStackedMobileScrubber());
 
 	function attachAside(element: HTMLElement) {
 		asideEl = element;
-		const query = window.matchMedia(MOBILE_SCRUBBER_MEDIA_QUERY);
+		const narrowQuery = window.matchMedia(MOBILE_SCRUBBER_MEDIA_QUERY);
+		const shortLandscapeQuery = window.matchMedia(SHORT_LANDSCAPE_MEDIA_QUERY);
 		const sync = () => {
-			showMobileScrubber = query.matches;
+			showMobileScrubber = narrowQuery.matches && !shortLandscapeQuery.matches;
 		};
 		sync();
-		query.addEventListener('change', sync);
+		narrowQuery.addEventListener('change', sync);
+		shortLandscapeQuery.addEventListener('change', sync);
 		return () => {
-			query.removeEventListener('change', sync);
+			narrowQuery.removeEventListener('change', sync);
+			shortLandscapeQuery.removeEventListener('change', sync);
 			asideEl = undefined;
 		};
 	}
@@ -68,9 +85,13 @@
 	<div class="captions">
 		{#key photo.id}
 			<div
-				class={['caption', { scrubbing: isScrubbing }]}
-				style:--dx="{driftDirection * CAPTION_DRIFT_X_PX}px"
-				style:--dy="{driftDirection ? 0 : CAPTION_OPEN_DRIFT_Y_PX}px"
+				class="caption"
+				in:fly={{
+					x: driftDirection * CAPTION_DRIFT_X_PX,
+					y: driftDirection ? 0 : CAPTION_OPEN_DRIFT_Y_PX,
+					duration: prefersReducedMotion() || isScrubbing ? 0 : CAPTION_ENTER_MS,
+					easing: cubicOut
+				}}
 				out:fade={{ duration: prefersReducedMotion() || isScrubbing ? 0 : CAPTION_FADE_OUT_MS }}
 			>
 				<div class="caption-head">
@@ -83,12 +104,13 @@
 	</div>
 
 	{#if totalCount > 1 && showMobileScrubber}
-		<div class="mobile-scrubber" style:--scrubber-tint={photo.color}>
+		<div class="mobile-scrubber">
 			<PhotoScrubber
 				{trip}
 				activeIndex={index}
 				{initialIndex}
 				{pager}
+				isBlocked={isScrubberBlocked}
 				{onScrubStart}
 				{onScrubbingChange}
 			/>
@@ -130,7 +152,9 @@
 	aside {
 		display: flex;
 		flex-direction: column;
-		padding: 40px 40px 40px 0;
+		/* The aside is the viewer's right column: only its right edge meets the screen edge, so
+		   that side takes the safe-area inset (the Dynamic Island in landscape-right). */
+		padding: 40px calc(40px + env(safe-area-inset-right)) 40px 0;
 	}
 
 	aside.opening {
@@ -152,18 +176,6 @@
 	.caption {
 		grid-area: 1 / 1;
 		align-self: end;
-		animation: caption-in var(--spring-ui-duration) var(--spring-ui) backwards;
-	}
-
-	.caption.scrubbing {
-		animation: none;
-	}
-
-	@keyframes caption-in {
-		from {
-			opacity: 0;
-			transform: translate(var(--dx), var(--dy));
-		}
 	}
 
 	.caption-head {
@@ -232,7 +244,12 @@
 
 	@media (max-width: 899px) {
 		aside {
-			padding: 0 var(--gutter) calc(14px + env(safe-area-inset-bottom));
+			/* Full width under the photo here, so both edges can meet the screen: clear the
+			   Dynamic Island whichever way the phone is rotated. */
+			padding-top: 0;
+			padding-right: calc(var(--gutter) + env(safe-area-inset-right));
+			padding-bottom: calc(14px + env(safe-area-inset-bottom));
+			padding-left: calc(var(--gutter) + env(safe-area-inset-left));
 		}
 
 		.caption p {
@@ -253,6 +270,33 @@
 
 		nav {
 			margin-top: 16px;
+		}
+	}
+
+	/* Matches PhotoViewer's side-by-side short-landscape layout: right column without left safe-area
+	   inset, desktop-style prev/next arrows instead of the stacked filmstrip scrubber. */
+	@media (max-height: 500px) and (orientation: landscape) {
+		aside {
+			padding: calc(16px + env(safe-area-inset-top)) calc(20px + env(safe-area-inset-right))
+				calc(16px + env(safe-area-inset-bottom)) 0;
+			min-height: 0;
+			overflow-y: auto;
+		}
+
+		.caption p {
+			margin-top: 6px;
+			font-size: 14px;
+		}
+
+		aside.has-scrubber .mobile-count,
+		aside.has-scrubber .mobile-scrubber {
+			display: none;
+		}
+
+		nav,
+		aside.has-scrubber nav {
+			display: flex;
+			margin-top: 20px;
 		}
 	}
 </style>

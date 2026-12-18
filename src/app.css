@@ -86,6 +86,7 @@ html {
    `window.scrollTo()` on iOS Safari when the viewer scrolls the grid beneath it while paging. */
 html.locked {
 	overflow: hidden;
+	overscroll-behavior: none;
 	background-color: color-mix(in oklab, var(--tint, var(--bg)) calc(14% * var(--veil, 1)), var(--bg));
 }
 

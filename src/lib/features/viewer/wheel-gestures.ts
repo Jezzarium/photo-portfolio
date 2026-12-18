@@ -114,6 +114,7 @@ export interface WheelGestureHandlerOptions {
 	isZoomed: () => boolean;
 	setZoomedPhotoId: (photoId: string | undefined) => void;
 	isPointerGestureActive: () => boolean;
+	isScrubbing?: () => boolean;
 	pager: ViewerPager;
 	heroFlight: HeroFlightController;
 }
@@ -318,7 +319,7 @@ export function createWheelGestureHandler(
 	}
 
 	function handleWheel(event: WheelEvent): void {
-		if (options.isPointerGestureActive()) return;
+		if (options.isPointerGestureActive() || options.isScrubbing?.()) return;
 		// Prevent browser back/forward swipe navigation and page pinch-zoom.
 		event.preventDefault();
 		if (heroFlight.isLeavingOrClosing) return;

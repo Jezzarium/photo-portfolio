@@ -17,6 +17,7 @@ import {
 	prefersReducedMotion,
 	springs
 } from '#lib/motion/physics.ts';
+import { clampTransformToBounds, readZoomGeometry, ZOOM_ACTIVE_EPSILON } from './zoom.ts';
 
 /** Downward release speed (px/s) that immediately dismisses the viewer on pull-down. */
 export const DISMISS_FLICK_VELOCITY_PX_PER_SEC = 500;
@@ -77,6 +78,20 @@ function createDirectedHeroSpring(
 	return createSpringEase('hero', projectVelocityAlongFlight(from, to, velocityPxPerSec));
 }
 
+/**
+ * Computes the pre-scale `border-radius` CSS value on the viewer photo so that when scaled by
+ * `transform` onto `thumbnailElement`, its screen-space corner radius matches the thumbnail.
+ */
+function computeScaledBorderRadiusCss(
+	thumbnailElement: HTMLElement,
+	transform: ElementTransform
+): string {
+	const thumbRadius = parseFloat(getComputedStyle(thumbnailElement).borderRadius) || 0;
+	if (thumbRadius <= 0) return '0px';
+	const startScale = Math.max(0.01, Math.min(transform.scaleX, transform.scaleY));
+	return `${(thumbRadius / startScale).toFixed(2)}px`;
+}
+
 /** Instantly scrolls the window to `targetScrollY`, temporarily lifting locked root overflow if needed. */
 function scrollWindowInstant(targetScrollY: number): void {
 	window.scrollTo({ top: targetScrollY, behavior: 'instant' });
@@ -106,11 +121,11 @@ export function revealThumbnailInGrid(photoId: string, onAfterScroll?: () => voi
 	if (!thumbnailElement) return;
 
 	const thumbnailBox = thumbnailElement.getBoundingClientRect();
-	const viewportHeight = Math.max(document.documentElement.clientHeight, window.innerHeight);
+	const viewportHeight = window.innerHeight;
 	const maxScrollY = Math.max(0, document.body.offsetHeight - viewportHeight);
 	const desiredScrollY = Math.round(
 		clamp(
-			window.scrollY + thumbnailBox.top + thumbnailBox.height / 2 - window.innerHeight / 2,
+			window.scrollY + thumbnailBox.top + thumbnailBox.height / 2 - viewportHeight / 2,
 			0,
 			maxScrollY
 		)
@@ -169,6 +184,7 @@ export interface HeroFlightController {
 		releaseVelocity?: Point
 	): void;
 	unzoomPhoto(): void;
+	reclampZoom(): void;
 	destroy(): void;
 }
 
@@ -190,7 +206,12 @@ export function createHeroFlightController(
 	let isLeaving = false;
 	let lockedClosingScrollY: number | undefined;
 	let closingPromise: Promise<void> | undefined;
+	let closingTimer: ReturnType<typeof setTimeout> | undefined;
+	let closingAnims: WAAPIAnimation[] = [];
 	let unclipTimer: ReturnType<typeof setTimeout> | undefined;
+	let pullSnapbackEls:
+		| { photo?: HTMLElement; backdrop?: HTMLElement; aside?: HTMLElement }
+		| undefined;
 
 	function getCurrentPhotoElement(): HTMLElement | undefined {
 		return (
@@ -198,9 +219,29 @@ export function createHeroFlightController(
 		);
 	}
 
+	function clearPullSnapbackStyles(): void {
+		clearTimeout(unclipTimer);
+		unclipTimer = undefined;
+		const els = pullSnapbackEls;
+		pullSnapbackEls = undefined;
+		if (!els) return;
+		if (els.photo) els.photo.style.willChange = '';
+		if (els.backdrop) els.backdrop.style.opacity = '';
+		if (els.aside) els.aside.style.opacity = '';
+		for (const element of [els.photo, els.backdrop, els.aside]) {
+			if (element) element.style.transition = '';
+		}
+	}
+
+	function finishPullSnapbackImmediately(): void {
+		if (!pullSnapbackEls && unclipTimer === undefined) return;
+		clearPullSnapbackStyles();
+		endFlight();
+	}
+
 	/** Lets the photo leave the stage bounds and hides its underlying grid thumbnail. */
 	function beginFlight(photoId: string): number {
-		clearTimeout(unclipTimer);
+		clearPullSnapbackStyles();
 		options.setHiddenThumbId(photoId);
 		options.getStageElement()?.classList.add('flying');
 		return ++flightGeneration;
@@ -211,13 +252,26 @@ export function createHeroFlightController(
 		options.getStageElement()?.classList.remove('flying');
 	}
 
-	/** Stops any in-flight opening or zoom-settling animation on `photoElement` at its current pose. */
+	/** Stops any in-flight opening, snapback, or zoom-settling animation on `photoElement` at its current pose. */
 	function holdActiveAnimation(photoElement: HTMLElement): ElementTransform {
 		const currentTransform = readCurrentTransform(photoElement);
-		if (settlingAnimation?.targets[0] === photoElement) settlingAnimation.cancel();
+		if (pullSnapbackEls) {
+			const wasSnappingPhoto = pullSnapbackEls.photo === photoElement;
+			finishPullSnapbackImmediately();
+			if (wasSnappingPhoto) {
+				photoElement.style.transform = toTransformCss(currentTransform);
+			}
+		}
+		if (settlingAnimation?.targets[0] === photoElement) {
+			settlingAnimation.cancel();
+			settlingAnimation = undefined;
+			photoElement.style.willChange = '';
+		}
 		if (openingFlight?.animation.targets[0] === photoElement) {
 			openingFlight.animation.cancel();
 			openingFlight = undefined;
+			photoElement.style.willChange = '';
+			photoElement.style.removeProperty('border-radius');
 			endFlight();
 		}
 		return currentTransform;
@@ -229,6 +283,10 @@ export function createHeroFlightController(
 		releaseVelocity: Point = { x: 0, y: 0 }
 	): void {
 		const currentTransform = readCurrentTransform(photoElement);
+		if (settlingAnimation?.targets[0] === photoElement) {
+			settlingAnimation.cancel();
+			settlingAnimation = undefined;
+		}
 		options.setZoomedPhotoId(
 			targetTransform.scaleX > 1 ? options.getCurrentPhotoId() : undefined
 		);
@@ -241,7 +299,8 @@ export function createHeroFlightController(
 		settlingAnimation = animation;
 
 		animation.then(() => {
-			if (settlingAnimation === animation) settlingAnimation = undefined;
+			if (settlingAnimation !== animation) return;
+			settlingAnimation = undefined;
 			photoElement.style.willChange = '';
 			// Back at resting pose: hand the transform property cleanly back to CSS.
 			if (targetTransform === IDENTITY_TRANSFORM) {
@@ -258,6 +317,9 @@ export function createHeroFlightController(
 		getCurrentPhotoElement,
 
 		clipStageIfOpening() {
+			if (pullSnapbackEls) {
+				finishPullSnapbackImmediately();
+			}
 			if (openingFlight?.generation === flightGeneration) {
 				options.getStageElement()?.classList.remove('flying');
 			}
@@ -270,26 +332,31 @@ export function createHeroFlightController(
 			if (!openedHandoff) {
 				revealThumbnailInGrid(currentPhotoId, options.pinViewerToScroll);
 			}
-			const thumbnailBox =
+			const thumbnailElement =
 				openedHandoff && !prefersReducedMotion()
-					? findThumbnailElement(openedHandoff.id)?.getBoundingClientRect()
+					? findThumbnailElement(openedHandoff.id)
 					: undefined;
+			const thumbnailBox = thumbnailElement?.getBoundingClientRect();
 			const photoElement = getCurrentPhotoElement();
-			if (!thumbnailBox || !photoElement) return;
+			if (!thumbnailElement || !thumbnailBox || !photoElement) return;
 
 			const generation = beginFlight(currentPhotoId);
 			const startTransform = computeTransformOntoBox(photoElement, thumbnailBox);
+			const scaledRadiusCss = computeScaledBorderRadiusCss(thumbnailElement, startTransform);
 			photoElement.style.willChange = 'transform';
 			const animation = waapi.animate(photoElement, {
 				transform: [toTransformCss(startTransform), 'none'],
+				borderRadius: [scaledRadiusCss, '0px'],
 				ease: createSpringEase('hero')
 			});
 			openingFlight = { animation, generation };
 
 			animation.then(() => {
+				if (openingFlight?.animation !== animation) return;
 				animation.revert();
 				photoElement.style.willChange = '';
-				if (openingFlight?.animation === animation) openingFlight = undefined;
+				photoElement.style.removeProperty('border-radius');
+				openingFlight = undefined;
 				if (generation === flightGeneration) endFlight();
 			});
 		},
@@ -325,35 +392,56 @@ export function createHeroFlightController(
 			}
 			lockedClosingScrollY = window.scrollY;
 
+			// Capture live opacity before `holdActiveAnimation` clears any mid-snapback transitions.
+			const backdropOpacityStr = getComputedStyle(backdropElement).opacity;
+			const asideOpacityStr = getComputedStyle(asideElement).opacity;
+			const backdropOpacity = Number.parseFloat(backdropOpacityStr) || 0;
+
 			const startTransform = holdActiveAnimation(photoElement);
 			const endTransform = computeTransformOntoBox(photoElement, thumbnailBox);
 			const flightEase = createDirectedHeroSpring(startTransform, endTransform, dismissVelocity);
+			const scaledRadiusCss = computeScaledBorderRadiusCss(thumbnailElement, endTransform);
 
 			beginFlight(photoId);
 			const rootElement = document.documentElement;
 			rootElement.style.transition = '';
 			rootElement.style.setProperty('--veil', '0');
 
-			waapi.animate(photoElement, {
-				transform: [toTransformCss(startTransform), toTransformCss(endTransform)],
-				ease: flightEase
-			});
-			waapi.animate(backdropElement, {
-				opacity: [getComputedStyle(backdropElement).opacity, 0],
-				duration: BACKDROP_CLOSE_FADE_MS,
-				ease: 'out(2)'
-			});
-			waapi.animate(asideElement, {
-				opacity: [getComputedStyle(asideElement).opacity, 0],
-				duration: CAPTION_CLOSE_FADE_MS,
-				ease: 'out(2)'
-			});
+			closingAnims = [
+				waapi.animate(photoElement, {
+					transform: [toTransformCss(startTransform), toTransformCss(endTransform)],
+					borderRadius: ['0px', scaledRadiusCss],
+					ease: flightEase
+				}),
+				waapi.animate(backdropElement, {
+					opacity: [backdropOpacityStr, 0],
+					duration: BACKDROP_CLOSE_FADE_MS,
+					ease: 'out(2)'
+				}),
+				waapi.animate(asideElement, {
+					opacity: [asideOpacityStr, 0],
+					duration: CAPTION_CLOSE_FADE_MS,
+					ease: 'out(2)'
+				})
+			];
+
+			const springLandingMs = findSpringLandingMs(
+				flightEase,
+				photoElement,
+				startTransform,
+				endTransform
+			);
+			const closingDurationMs =
+				backdropOpacity > 0.05
+					? Math.max(springLandingMs, BACKDROP_CLOSE_FADE_MS)
+					: springLandingMs;
 
 			closingPromise = new Promise<void>((resolve) => {
-				setTimeout(() => {
+				closingTimer = setTimeout(() => {
+					closingTimer = undefined;
 					options.setHiddenThumbId(undefined);
 					resolve();
-				}, findSpringLandingMs(flightEase, photoElement, startTransform, endTransform));
+				}, closingDurationMs);
 			});
 			return closingPromise;
 		},
@@ -395,10 +483,11 @@ export function createHeroFlightController(
 				});
 			}
 
-			// Fade the backdrop on the compositor to reveal the gallery grid underneath.
+			// Fade the backdrop and root veil together to reveal the gallery grid underneath.
 			const backdropOpacity = `${1 - Math.min(distanceAwayPx / (stageHeightPx * PULL_BACKDROP_FADE_RATIO), 1)}`;
 			const backdropElement = options.getBackdropElement();
 			if (backdropElement) backdropElement.style.opacity = backdropOpacity;
+			document.documentElement.style.setProperty('--veil', backdropOpacity);
 
 			const asideElement = options.getAsideElement();
 			if (asideElement) {
@@ -439,13 +528,10 @@ export function createHeroFlightController(
 				}
 			}
 
+			clearTimeout(unclipTimer);
+			pullSnapbackEls = { photo: photoElement, backdrop: backdropElement, aside: asideElement };
 			unclipTimer = setTimeout(() => {
-				endFlight();
-				if (photoElement) photoElement.style.willChange = '';
-				// Hand transitions back to the stylesheet.
-				for (const element of [photoElement, backdropElement, asideElement]) {
-					if (element) element.style.transition = '';
-				}
+				finishPullSnapbackImmediately();
 			}, springs.hero.duration);
 		},
 
@@ -458,10 +544,34 @@ export function createHeroFlightController(
 			settlePhotoTransform(photoElement, IDENTITY_TRANSFORM);
 		},
 
+		reclampZoom() {
+			if (isLeaving || Boolean(closingPromise)) return;
+			const photoElement = getCurrentPhotoElement();
+			if (!photoElement || !photoElement.offsetParent) return;
+			const current = readCurrentTransform(photoElement);
+			if (current.scaleX <= ZOOM_ACTIVE_EPSILON) return;
+			if (settlingAnimation) {
+				settlingAnimation.cancel();
+				settlingAnimation = undefined;
+				photoElement.style.willChange = '';
+			}
+			const geometry = readZoomGeometry(photoElement);
+			const clamped = clampTransformToBounds(photoElement, current, 0, geometry);
+			photoElement.style.transform = toTransformCss(clamped);
+		},
+
 		destroy() {
-			clearTimeout(unclipTimer);
+			clearPullSnapbackStyles();
+			clearTimeout(closingTimer);
+			closingTimer = undefined;
 			openingFlight?.animation.cancel();
+			openingFlight = undefined;
 			settlingAnimation?.cancel();
+			settlingAnimation = undefined;
+			for (const animation of closingAnims) {
+				animation.cancel();
+			}
+			closingAnims = [];
 		}
 	};
 }

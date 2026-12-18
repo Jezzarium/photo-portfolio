@@ -9,4 +9,6 @@
 	<title>{photo.title} — {trip.name}</title>
 </svelte:head>
 
-<PhotoViewer {trip} {photo} {index} {prev} {next} />
+{#key trip.slug}
+	<PhotoViewer {trip} {photo} {index} {prev} {next} />
+{/key}

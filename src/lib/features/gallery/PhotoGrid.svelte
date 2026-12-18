@@ -27,9 +27,9 @@
 
 	const handoff = getGalleryHandoff();
 
-	/* Hovering a thumbnail gets its full-size image ready for opening. With a mouse, only once the
-	   pointer settles on it: sweeping across the grid shouldn't queue up a download for every photo
-	   crossed while thumbnails are still loading. A touch goes straight ahead, since it's about to open. */
+	/* Hovering a thumbnail gets its full-size image ready for opening. Only on mouse pointers, and
+	   only once the pointer settles on it: sweeping across the grid or scrolling on touch shouldn't
+	   queue up full-res downloads for every thumbnail crossed. */
 	let hoverPreloadTimer: ReturnType<typeof setTimeout> | undefined;
 
 	function attachGrid(element: HTMLUListElement) {
@@ -42,12 +42,11 @@
 
 	function handleThumbnailPointerEnter(event: PointerEvent, photo: PhotoData) {
 		clearTimeout(hoverPreloadTimer);
-		const startPreload = () => preload(srcset(trip, photo), sizes.viewer(photo));
-		if (event.pointerType === 'mouse') {
-			hoverPreloadTimer = setTimeout(startPreload, HOVER_PRELOAD_DELAY_MS);
-		} else {
-			startPreload();
-		}
+		if (event.pointerType !== 'mouse') return;
+		hoverPreloadTimer = setTimeout(
+			() => preload(srcset(trip, photo), sizes.viewer(photo)),
+			HOVER_PRELOAD_DELAY_MS
+		);
 	}
 
 	function cancelThumbnailPreload() {
@@ -116,14 +115,9 @@
 		min-width: 0;
 	}
 
-	/* Skip paint & raster work for below-the-fold rows during initial route mount/cascade. */
-	li:nth-child(n + 13) {
-		content-visibility: auto;
-		contain-intrinsic-size: auto 320px;
-	}
-
 	.grid :global(.thumb) {
 		aspect-ratio: var(--ar);
+		border-radius: 16px;
 	}
 
 	/* The photo itself is flying to or from here. */
@@ -148,18 +142,45 @@
 		margin-top: 8px;
 		font-size: 13px;
 		color: var(--muted);
+		text-align: center;
 		transition: color 150ms ease;
 	}
 
-	li a:hover span,
 	li a:focus-visible span {
 		color: var(--fg);
+	}
+
+	/* Only devices that can truly hover: on touch, tapping to scroll fires :hover and leaves the
+	   title stuck lit while every other title stays muted. */
+	@media (hover: hover) {
+		li a:hover span {
+			color: var(--fg);
+		}
 	}
 
 	@media (max-width: 640px) {
 		.grid {
 			--row: 180px;
 			gap: 24px 8px;
+		}
+
+		.grid::after {
+			display: none;
+		}
+
+		.grid :global(.thumb) {
+			border-radius: 14px;
+		}
+	}
+
+	@media (max-height: 500px) and (orientation: landscape) {
+		.grid {
+			--row: 170px;
+			gap: 20px 10px;
+		}
+
+		.grid :global(.thumb) {
+			border-radius: 14px;
 		}
 	}
 </style>

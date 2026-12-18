@@ -428,6 +428,21 @@ export function createSwitcherInput(options: SwitcherInputOptions): SwitcherInpu
 	let cachedStepPixels = DEFAULT_CARD_WIDTH_PX * STEP_WIDTH_RATIO;
 	let pendingScrubPosition: number | null = null;
 	let scrubRafId = 0;
+	let windowPointerListenersAttached = false;
+
+	function attachWindowPointerEndListeners(): void {
+		if (windowPointerListenersAttached || typeof window === 'undefined') return;
+		windowPointerListenersAttached = true;
+		window.addEventListener('pointerup', onPointerEnd);
+		window.addEventListener('pointercancel', onPointerEnd);
+	}
+
+	function detachWindowPointerEndListeners(): void {
+		if (!windowPointerListenersAttached || typeof window === 'undefined') return;
+		windowPointerListenersAttached = false;
+		window.removeEventListener('pointerup', onPointerEnd);
+		window.removeEventListener('pointercancel', onPointerEnd);
+	}
 
 	function cancelPendingScrub(): void {
 		if (scrubRafId) {
@@ -460,8 +475,10 @@ export function createSwitcherInput(options: SwitcherInputOptions): SwitcherInpu
 	function onPointerDown(event: PointerEvent): void {
 		const controller = options.getController();
 		if (!controller || event.button !== 0) return;
+		if (activePointerId !== null || !event.isPrimary) return;
 
 		activePointerId = event.pointerId;
+		attachWindowPointerEndListeners();
 		dragStartX = event.clientX;
 		dragStartY = event.clientY;
 		dragStartPosition = controller.getPosition();
@@ -495,6 +512,7 @@ export function createSwitcherInput(options: SwitcherInputOptions): SwitcherInpu
 				return;
 			}
 			activePointerId = null;
+			detachWindowPointerEndListeners();
 			return;
 		}
 
@@ -517,6 +535,7 @@ export function createSwitcherInput(options: SwitcherInputOptions): SwitcherInpu
 	function onPointerEnd(event: PointerEvent): void {
 		if (activePointerId !== event.pointerId) return;
 		activePointerId = null;
+		detachWindowPointerEndListeners();
 
 		const stageEl = options.getStageElement();
 		if (stageEl?.hasPointerCapture(event.pointerId)) {
@@ -601,6 +620,10 @@ export function createSwitcherInput(options: SwitcherInputOptions): SwitcherInpu
 
 		rootEl.addEventListener('wheel', onWheel, { passive: false });
 		return () => {
+			activePointerId = null;
+			dragAxisLock = null;
+			hasDraggedHorizontally = false;
+			detachWindowPointerEndListeners();
 			cancelPendingScrub();
 			wheelStepper.reset();
 			rootEl.removeEventListener('wheel', onWheel);

@@ -10,7 +10,7 @@ import { ensureEditor, isEditorReady } from '#lib/dev/editor.ts';
 import { readDocumentPosition, readElementRectWithRadius } from '#lib/motion/dom-geometry.ts';
 import { computeCoverSize } from '#lib/motion/math.ts';
 import { prefersReducedMotion } from '#lib/motion/physics.ts';
-import { createAdaptiveFlightDriver, createFlightDriver, type FlightFrame } from './flight-frame.ts';
+import { createAdaptiveFlightDriver, createFlightDriver } from './flight-frame.ts';
 import {
 	clearPendingFlight,
 	consumePendingFlight,
@@ -26,7 +26,8 @@ import {
 	removeFlightElements,
 	setActiveFlightCanceller,
 	setPendingFlight,
-	type ImageFrame
+	type ImageFrame,
+	type PendingFlight
 } from './flight-portal.ts';
 
 export {
@@ -49,8 +50,8 @@ const CARD_MEDIA_ZOOM_SCALE = 1.1;
 const RETURN_SETTLE_DELAY_MS = 160;
 /** Minimum strip position delta (in cards) treated as active switcher movement during close flight. */
 const SWITCHER_MOVE_EPSILON = 0.0005;
-/** Matches `.switcher-stage`'s horizontal edge mask gradient fade band (5% on each side). */
-const STAGE_MASK_EDGE_RATIO = 0.05;
+/** Maximum time (ms) to wait for an underlying image decode before removing a flight portal. */
+const DECODE_HANDOFF_TIMEOUT_MS = 80;
 
 export interface CloseFlightCardPose {
 	visible: boolean;
@@ -66,8 +67,74 @@ export interface CloseFlightSwitcher {
 	subscribe(listener: () => void): () => void;
 }
 
+interface PendingExitState {
+	flight: PendingFlight;
+	restoreExitChrome: () => void;
+	restoreSharedFooter?: () => void;
+}
+
 let activeFlightAnim: JSAnimation | undefined;
 let activeTimeline: Timeline | undefined;
+let pendingExitState: PendingExitState | undefined;
+
+function consumePendingExitState(flight: PendingFlight): void {
+	if (pendingExitState?.flight !== flight) return;
+	const { restoreSharedFooter } = pendingExitState;
+	pendingExitState = undefined;
+	restoreSharedFooter?.();
+}
+
+/**
+ * Aborts any unconsumed pending cover flight (e.g. if SvelteKit cancels a navigation or resolves
+ * to a route that never consumed the portal) and restores hidden frames, banners, faded chrome,
+ * and shared layout footer styles.
+ */
+export function abortUnconsumedFlight(): void {
+	const state = pendingExitState;
+	pendingExitState = undefined;
+	if (hasPendingFlight()) {
+		clearPendingFlight();
+		state?.restoreExitChrome();
+	} else {
+		state?.restoreSharedFooter?.();
+	}
+}
+
+function scheduleDecodeHandoff(
+	imgEl: HTMLImageElement | null | undefined,
+	onReady: () => void
+): () => void {
+	let cancelled = false;
+	let raf1 = 0;
+	let raf2 = 0;
+	let timeoutId: ReturnType<typeof setTimeout> | undefined;
+
+	const decodePromise = imgEl?.decode ? imgEl.decode().catch(() => {}) : Promise.resolve();
+	const timeoutPromise = new Promise<void>((resolve) => {
+		timeoutId = setTimeout(resolve, DECODE_HANDOFF_TIMEOUT_MS);
+	});
+
+	Promise.race([decodePromise, timeoutPromise]).then(() => {
+		clearTimeout(timeoutId);
+		timeoutId = undefined;
+		if (cancelled) return;
+		raf1 = requestAnimationFrame(() => {
+			if (cancelled) return;
+			raf2 = requestAnimationFrame(() => {
+				if (cancelled) return;
+				onReady();
+			});
+		});
+	});
+
+	return () => {
+		cancelled = true;
+		clearTimeout(timeoutId);
+		timeoutId = undefined;
+		cancelAnimationFrame(raf1);
+		cancelAnimationFrame(raf2);
+	};
+}
 
 function trackActiveFlight(animation: JSAnimation, onCancel: () => void): void {
 	activeFlightAnim = animation;
@@ -97,6 +164,7 @@ function clearActiveTimeline(): void {
 export async function startOpenPortfolio(slug: string): Promise<boolean> {
 	if (prefersReducedMotion()) return false;
 	if (!isEditorReady()) await ensureEditor();
+	abortUnconsumedFlight();
 	clearPendingFlight();
 	clearActiveTimeline();
 
@@ -118,7 +186,7 @@ export async function startOpenPortfolio(slug: string): Promise<boolean> {
 	const portalElements = createPortal(fromRect, fromImage, src, color, 0);
 	activeFrame.style.visibility = 'hidden';
 
-	setPendingFlight({
+	const flight: PendingFlight = {
 		direction: 'open',
 		slug,
 		fromRect,
@@ -126,13 +194,15 @@ export async function startOpenPortfolio(slug: string): Promise<boolean> {
 		src,
 		color,
 		...portalElements
-	});
+	};
+	setPendingFlight(flight);
 
-	// Only fade elements that belong to the home switcher (never the shared layout footer).
 	const trackEl = document.querySelector<HTMLElement>('.switcher-stage .track');
+	const footerEl = document.querySelector<HTMLElement>('footer.compact');
 	const chrome = [
 		document.querySelector<HTMLElement>('.switcher-header'),
-		document.querySelector<HTMLElement>('.switcher-footer')
+		document.querySelector<HTMLElement>('.switcher-footer'),
+		footerEl
 	].filter((el): el is HTMLElement => !!el);
 
 	const exitTl = createTimeline({
@@ -169,8 +239,26 @@ export async function startOpenPortfolio(slug: string): Promise<boolean> {
 	}
 
 	exitTl.init();
+
+	const restoreFooter = () => {
+		if (footerEl) {
+			footerEl.style.opacity = '';
+			footerEl.style.transform = '';
+		}
+	};
+
+	pendingExitState = {
+		flight,
+		restoreSharedFooter: restoreFooter,
+		restoreExitChrome: () => {
+			exitTl.revert();
+			restoreFooter();
+			activeFrame.style.visibility = '';
+		}
+	};
+
 	await exitTl.then(() => {}).catch(() => {});
-	return true;
+	return pendingExitState?.flight === flight;
 }
 
 /**
@@ -193,6 +281,7 @@ export async function finishOpenPortfolio(opts: {
 	const visibleItems = gridItems.slice(0, MAX_CASCADED_GRID_ITEMS);
 
 	if (prefersReducedMotion()) {
+		abortUnconsumedFlight();
 		clearPendingFlight();
 		onFlightStart?.();
 		onBannerReveal?.();
@@ -204,6 +293,9 @@ export async function finishOpenPortfolio(opts: {
 	const flight = consumePendingFlight('open', slug);
 
 	if (flight) {
+		consumePendingExitState(flight);
+		const bannerImgEl = bannerEl.querySelector<HTMLImageElement>('img');
+		bannerImgEl?.decode?.().catch(() => {});
 		// Anchor the opening morph in document coordinates (`position: absolute`) so any immediate
 		// scroll moves the expanding cover, scrim, shadow, and hero copy together on the compositor
 		// without viewport-pinning or snapping on handoff.
@@ -248,12 +340,31 @@ export async function finishOpenPortfolio(opts: {
 			scrimWindow: [0.45, 1]
 		});
 
-		let bannerRevealed = false;
-		const revealBanner = () => {
-			if (bannerRevealed) return;
-			bannerRevealed = true;
-			onBannerReveal?.();
+		let bannerShown = false;
+		let flightRemoved = false;
+		let cancelHandoff: (() => void) | undefined;
+
+		const finishBannerRemoval = () => {
+			if (flightRemoved) return;
+			flightRemoved = true;
+			cancelHandoff?.();
+			cancelHandoff = undefined;
 			removeFlightElements(flight);
+			untrackActiveFlight(flightAnim);
+		};
+
+		const revealBanner = (immediate = false) => {
+			if (!bannerShown) {
+				bannerShown = true;
+				onBannerReveal?.();
+			}
+			if (flightRemoved) return;
+			if (immediate) {
+				finishBannerRemoval();
+				return;
+			}
+			if (cancelHandoff) return;
+			cancelHandoff = scheduleDecodeHandoff(bannerImgEl, finishBannerRemoval);
 		};
 
 		const flightAnim = animate(flightProxy, {
@@ -263,8 +374,7 @@ export async function finishOpenPortfolio(opts: {
 			ease: cubicBezier(0.32, 0.12, 0.16, 1),
 			autoplay: false,
 			onComplete: () => {
-				revealBanner();
-				untrackActiveFlight(flightAnim);
+				revealBanner(false);
 			}
 		});
 
@@ -326,8 +436,8 @@ export async function finishOpenPortfolio(opts: {
 			cancelAnimationFrame(raf1);
 			cancelAnimationFrame(raf2);
 			flightAnim.cancel();
+			revealBanner(true);
 			untrackActiveFlight(flightAnim);
-			revealBanner();
 			clearAnimatedWillChange();
 			enterTl.revert();
 			if (activeTimeline === enterTl) activeTimeline = undefined;
@@ -346,6 +456,7 @@ export async function finishOpenPortfolio(opts: {
 		return cleanup;
 	}
 
+	abortUnconsumedFlight();
 	clearPendingFlight();
 	onFlightStart?.();
 	onBannerReveal?.();
@@ -413,6 +524,7 @@ export async function finishOpenPortfolio(opts: {
 export async function startClosePortfolio(slug: string): Promise<boolean> {
 	if (prefersReducedMotion()) return false;
 	if (!isEditorReady()) await ensureEditor();
+	abortUnconsumedFlight();
 	clearPendingFlight();
 	clearActiveTimeline();
 
@@ -443,7 +555,7 @@ export async function startClosePortfolio(slug: string): Promise<boolean> {
 	const bannerCopyEl = bannerEl.querySelector<HTMLElement>('.hero-copy');
 	if (bannerCopyEl) bannerCopyEl.style.visibility = 'visible';
 
-	setPendingFlight({
+	const flight: PendingFlight = {
 		direction: 'close',
 		slug,
 		fromRect,
@@ -451,23 +563,37 @@ export async function startClosePortfolio(slug: string): Promise<boolean> {
 		src,
 		color,
 		...portalElements
-	});
+	};
+	setPendingFlight(flight);
 
 	const gridEl = document.querySelector<HTMLElement>('.grid');
 	const targets = [bannerCopyEl, gridEl].filter((el): el is HTMLElement => !!el);
 
+	let outAnim: JSAnimation | undefined;
 	if (targets.length) {
-		const outAnim = animate(targets, {
+		outAnim = animate(targets, {
 			id: 'Portfolio gallery exit',
 			opacity: { from: 1, to: 0 },
 			y: { from: 0, to: 10 },
 			duration: 120,
 			ease: cubicBezier(0.4, 0, 1, 1)
 		});
+	}
+
+	pendingExitState = {
+		flight,
+		restoreExitChrome: () => {
+			outAnim?.revert();
+			bannerEl.style.visibility = '';
+			if (bannerCopyEl) bannerCopyEl.style.visibility = '';
+		}
+	};
+
+	if (outAnim) {
 		await outAnim.then(() => {}).catch(() => {});
 	}
 
-	return true;
+	return pendingExitState?.flight === flight;
 }
 
 /**
@@ -486,6 +612,7 @@ export async function finishClosePortfolio(opts: {
 }): Promise<() => void> {
 	const flight = consumePendingFlight('close');
 	if (!flight) return () => {};
+	consumePendingExitState(flight);
 
 	if (!isEditorReady()) await ensureEditor();
 	clearActiveTimeline();
@@ -499,6 +626,8 @@ export async function finishClosePortfolio(opts: {
 		return () => {};
 	}
 
+	activeImgEl?.decode?.().catch(() => {});
+
 	const attachToCardLocal = !opts.switcher;
 	const cardVisualEl = activeFrame.parentElement as HTMLElement | null;
 	const stageEl = opts.rootEl.querySelector<HTMLElement>('.switcher-stage');
@@ -507,11 +636,6 @@ export async function finishClosePortfolio(opts: {
 	let fromImage = flight.fromImage;
 	let toRect: ReturnType<typeof readElementRectWithRadius>;
 	let toImage: ImageFrame;
-	let stageLocalTop = -Infinity;
-	let stageLocalBottom = Infinity;
-	let stageLocalLeft = -Infinity;
-	let stageLocalRight = Infinity;
-	let stageMaskMarginX = 0;
 
 	if (attachToCardLocal && cardVisualEl) {
 		// On mobile's scrollable vertical feed, anchor the returning portal directly inside the
@@ -571,62 +695,11 @@ export async function finishClosePortfolio(opts: {
 					),
 					aspectRatio: flight.fromImage.aspectRatio
 				};
-
-		const stageRect = stageEl?.getBoundingClientRect();
-		stageLocalTop = stageRect ? stageRect.top - toRect.top : -Infinity;
-		stageLocalBottom = stageRect ? stageRect.bottom - toRect.top : Infinity;
-		stageLocalLeft = stageRect ? stageRect.left - toRect.left : -Infinity;
-		stageLocalRight = stageRect ? stageRect.right - toRect.left : Infinity;
-		stageMaskMarginX = stageRect ? stageRect.width * STAGE_MASK_EDGE_RATIO : 0;
 	}
 
 	activeFrame.style.visibility = 'hidden';
 
 	let attachedToCard = false;
-	let stageMaskLifted = false;
-
-	const restoreStageMask = () => {
-		if (!stageMaskLifted || !stageEl) return;
-		stageMaskLifted = false;
-		stageEl.style.maskImage = '';
-		stageEl.style.webkitMaskImage = '';
-	};
-
-	const syncStageMask = (frame: FlightFrame) => {
-		if (!stageEl || !attachedToCard) return;
-		const pose =
-			opts.switcher && opts.activeCardIndex !== undefined
-				? opts.switcher.getCardPose(opts.activeCardIndex)
-				: undefined;
-		if (pose && !pose.visible) {
-			restoreStageMask();
-			return;
-		}
-		const scale = pose?.scale ?? 1;
-		const translateX = pose?.translateX ?? 0;
-		const halfW = toRect.width / 2;
-		const halfH = toRect.height / 2;
-		const scaledTop = halfH + (frame.frameTop - halfH) * scale;
-		const scaledBottom = halfH + (frame.frameBottom - halfH) * scale;
-		const overflowsY = scaledTop < stageLocalTop || scaledBottom > stageLocalBottom;
-
-		if (!stageMaskLifted) {
-			if (overflowsY) {
-				stageMaskLifted = true;
-				stageEl.style.maskImage = 'none';
-				stageEl.style.webkitMaskImage = 'none';
-			}
-		} else if (!overflowsY) {
-			const scaledLeft = halfW + translateX + (frame.frameLeft - halfW) * scale;
-			const scaledRight = halfW + translateX + (frame.frameRight - halfW) * scale;
-			const insideMaskX =
-				scaledLeft >= stageLocalLeft + stageMaskMarginX &&
-				scaledRight <= stageLocalRight - stageMaskMarginX;
-			if (insideMaskX) {
-				restoreStageMask();
-			}
-		}
-	};
 
 	const returnDriver = createAdaptiveFlightDriver({
 		elements: flight,
@@ -637,25 +710,41 @@ export async function finishClosePortfolio(opts: {
 		positioning: attachToCardLocal && cardVisualEl ? 'absolute' : 'fixed',
 		scrimStart: 1,
 		scrimEnd: 0,
-		scrimWindow: [0, 0.55],
-		onFrame: syncStageMask
+		scrimWindow: [0, 0.55]
 	});
 
-	let cardRevealed = false;
+	let frameShown = false;
+	let flightRemoved = false;
+	let cancelHandoff: (() => void) | undefined;
 	let unsubscribeSwitcher: (() => void) | undefined;
 
-	const revealCard = () => {
-		if (cardRevealed) return;
-		cardRevealed = true;
+	const finishCardRemoval = () => {
+		if (flightRemoved) return;
+		flightRemoved = true;
+		cancelHandoff?.();
+		cancelHandoff = undefined;
 		unsubscribeSwitcher?.();
 		unsubscribeSwitcher = undefined;
-		restoreStageMask();
 		if (attachToCardLocal) {
 			activeCardEl.style.zIndex = '';
 			if (stageEl) stageEl.style.zIndex = '';
 		}
-		activeFrame.style.visibility = '';
 		removeFlightElements(flight);
+		untrackActiveFlight(returnAnim);
+	};
+
+	const revealCard = (immediate = false) => {
+		if (!frameShown) {
+			frameShown = true;
+			activeFrame.style.visibility = '';
+		}
+		if (flightRemoved) return;
+		if (immediate) {
+			finishCardRemoval();
+			return;
+		}
+		if (cancelHandoff) return;
+		cancelHandoff = scheduleDecodeHandoff(activeImgEl, finishCardRemoval);
 	};
 
 	const returnAnim = animate(returnDriver.proxy, {
@@ -665,8 +754,7 @@ export async function finishClosePortfolio(opts: {
 		ease: cubicBezier(0.32, 0.12, 0.16, 1),
 		autoplay: false,
 		onComplete: () => {
-			revealCard();
-			untrackActiveFlight(returnAnim);
+			revealCard(false);
 		}
 	});
 
@@ -769,8 +857,8 @@ export async function finishClosePortfolio(opts: {
 		cancelAnimationFrame(raf1);
 		cancelAnimationFrame(raf2);
 		returnAnim.cancel();
+		revealCard(true);
 		untrackActiveFlight(returnAnim);
-		revealCard();
 		settleTl.revert();
 		if (activeTimeline === settleTl) activeTimeline = undefined;
 	};
@@ -778,11 +866,18 @@ export async function finishClosePortfolio(opts: {
 	trackActiveFlight(returnAnim, cleanup);
 
 	const syncSwitcherMotion = () => {
-		if (cardRevealed || cancelled || !opts.switcher || opts.activeCardIndex === undefined) return;
+		if (flightRemoved || cancelled || !opts.switcher || opts.activeCardIndex === undefined) return;
 		const cardIndex = opts.activeCardIndex;
 		const moved =
 			Math.abs(opts.switcher.getPosition() - cardIndex) > SWITCHER_MOVE_EPSILON ||
 			opts.switcher.getTargetIndex() !== cardIndex;
+
+		if (frameShown) {
+			if (moved && !attachedToCard) {
+				finishCardRemoval();
+			}
+			return;
+		}
 
 		if (moved && !attachedToCard) {
 			attachedToCard = true;
@@ -798,7 +893,6 @@ export async function finishClosePortfolio(opts: {
 			if (pose) {
 				returnDriver.setTargetImageOffsetX(pose.mediaParallaxX);
 			}
-			syncStageMask(returnDriver.getLastFrame());
 		}
 	};
 

@@ -1,3 +1,39 @@
+/* Self-hosted (SIL Open Font License, see lib/fonts/OFL.txt), so there's no third-party
+   stylesheet holding up the first paint. Regular weight only: it's the only one used. The latin
+   subset is preloaded by the root layout; latin-ext only loads if a page uses its characters. */
+@font-face {
+	font-family: 'Google Sans';
+	font-style: normal;
+	font-weight: 400;
+	font-display: swap;
+	src: url('./lib/fonts/google-sans-latin.woff2') format('woff2');
+	unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+		U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+	font-family: 'Google Sans';
+	font-style: normal;
+	font-weight: 400;
+	font-display: swap;
+	src: url('./lib/fonts/google-sans-latin-ext.woff2') format('woff2');
+	unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+		U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+/* The photo viewer sets these on the root, --veil on every frame of a swipe down to close. Custom
+   properties are inherited by default, so each change would restyle every element on the page;
+   these are only read where they're set. */
+@property --tint {
+	syntax: '*';
+	inherits: false;
+}
+
+@property --veil {
+	syntax: '*';
+	inherits: false;
+}
+
 :root {
 	--bg: #edece9;
 	--fg: #141414;
@@ -19,35 +55,66 @@
 }
 
 html {
-	background: var(--bg);
+	background-color: var(--bg);
 	color: var(--fg);
 	font: 15px/1.5 var(--font);
 	-webkit-font-smoothing: antialiased;
+	-webkit-text-size-adjust: 100%;
+	text-size-adjust: 100%;
 	scrollbar-gutter: stable;
+}
+
+/* Home portfolio switcher fills one clean viewport on desktop, while scrolling naturally on mobile
+   or short landscape viewports where the fixed-height carousel chrome would clip. */
+@media (min-width: 721px) and (min-height: 481px) {
+	html.home {
+		overflow: hidden;
+		scrollbar-gutter: auto;
+	}
+
+	html.home body {
+		height: 100vh;
+		height: 100dvh;
+		overflow: hidden;
+	}
 }
 
 /* While the viewer is open. The scrollbar gutter stays reserved so the page doesn't shift, and
    it's painted with the root background, so that takes the viewer's backdrop colour (set by the
-   viewer, along with --veil while swiping down to close). */
+   viewer, along with --veil while swiping down to close).
+   Keep `overflow: hidden` off `body`: applying it to both `html` and `body` blocks programmatic
+   `window.scrollTo()` on iOS Safari when the viewer scrolls the grid beneath it while paging. */
 html.locked {
 	overflow: hidden;
-	background: color-mix(in oklab, var(--tint, var(--bg)) calc(14% * var(--veil, 1)), var(--bg));
-	transition: background-color 300ms ease;
+	overscroll-behavior: none;
+	background-color: color-mix(in oklab, var(--tint, var(--bg)) calc(14% * var(--veil, 1)), var(--bg));
+}
+
+html.locked body {
+	background-color: inherit;
 }
 
 /* A gallery, not a document: no text selection, image dragging or long-press menus.
-   At least a screen tall, so the footer sits at the bottom even when there isn't much above it
-   (main grows to fill the rest). svh rather than dvh, so it doesn't reflow as mobile toolbars
-   show and hide. */
+   Explicit background-color on body so iOS Safari's floating Liquid Glass top/bottom chrome
+   samples the exact page background instead of falling back to white/black. */
 body {
 	display: flex;
 	flex-direction: column;
 	min-height: 100vh;
-	min-height: 100svh;
+	min-height: 100dvh;
 	margin: 0;
+	background-color: #edece9;
+	background-color: var(--bg);
 	-webkit-user-select: none;
 	user-select: none;
 	-webkit-touch-callout: none;
+}
+
+@media (prefers-color-scheme: dark) {
+	body {
+		background-color: #0e0e0e;
+		background-color: var(--bg);
+	}
 }
 
 img,
@@ -75,9 +142,9 @@ p {
 	height: 40px;
 	border-radius: 50%;
 	color: var(--fg);
-	background: color-mix(in oklab, var(--button) 72%, transparent);
-	backdrop-filter: blur(16px) saturate(1.6);
-	-webkit-backdrop-filter: blur(16px) saturate(1.6);
+	background: color-mix(in oklab, var(--button) 78%, transparent);
+	backdrop-filter: blur(10px) saturate(1.4);
+	-webkit-backdrop-filter: blur(10px) saturate(1.4);
 	box-shadow: 0 0 0 0.5px color-mix(in oklab, var(--fg) 14%, transparent);
 	-webkit-tap-highlight-color: transparent;
 	/* Lets go with a little bounce. */

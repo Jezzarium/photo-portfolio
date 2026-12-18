@@ -1,4 +1,4 @@
-import { ORIGIN } from '../images.ts';
+import { ORIGIN } from '../media/images.ts';
 import type { Trip } from './types.ts';
 
 export type { Photo, Trip } from './types.ts';
